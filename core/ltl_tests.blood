@@ -1,0 +1,118 @@
+namespace sanguine
+
+// Request 0 may enter retry 1 or finish at 2. Only 0 enables completion.
+// Real CSR edges 0,1,2 are 0->1, 0->2, 1->0. State 2 is a dead end.
+@derive(Copy)
+struct LtlRequest { many: bool = false, finish: bool = true }
+
+impl verify.Model<u64, u64> for LtlRequest {
+    fn init(m: Self, mut out: Vec<u64>) {
+        out.push(0)
+        if m.many { out.push(2) }
+    }
+
+    fn actions(_m: Self, _s: u64, mut out: Vec<u64>) {
+        out.push(0)
+        out.push(1)
+        out.push(2)
+    }
+
+    fn step(m: Self, s: u64, a: u64) -> Option<u64> {
+        if (s == 0 && (a == 1 || (m.finish && a == 2))) || (s == 1 && a == 0) {
+            return .Some(a)
+        }
+        .None
+    }
+}
+
+test "weak and strong completion differ, fair lassos replay" {
+    let spec = verify.spec<LtlRequest, u64, u64>(LtlRequest {})
+    let g = explore(spec, Limits {})
+    let q = LtlQuery {
+        formula: [.Atom(0), .F(0)],
+        atoms: [[false, false, true]],
+        weak: [[false, true, false]],
+    }
+    let w = ltl(g, false, q)
+    assert w.verdict == Verdict.Violated && w.cycle.len() > 0
+    assert ltl_replay(spec, g, false, w)
+    q.strong.push([false, true, false])
+    let fair = ltl(g, false, q)
+    assert fair.verdict == Verdict.Verified
+    assert !ltl_replay(spec, g, false, fair)
+    // TLC permits stuttering forever in retry, where completion is disabled.
+    let t = ltl(g, true, q)
+    assert t.verdict == Verdict.Violated
+    assert ltl_replay(spec, g, true, t)
+    assert !ltl_replay(spec, g, false, t)
+    // Weak progress at both nonterminal states eliminates that stutter.
+    q.weak.push([true, true, true])
+    assert ltl(g, true, q).verdict == Verdict.Verified
+}
+
+test "least and greatest fixed points, arbitrary negation and nesting" {
+    let g = explore(verify.spec<LtlRequest, u64, u64>(LtlRequest {}), Limits {})
+    // On all paths, never reach false, even though a postponed obligation
+    // would satisfy the one-step recurrence without a justice requirement.
+    assert ltl(g, false, .{ formula: [.Bottom, .F(0), .Not(1)] }).verdict == Verdict.Verified
+    assert ltl(g, false, .{
+        formula: [.Top, .Bottom, .U { left: 0, right: 1 }, .Not(2)],
+    }).verdict == Verdict.Verified
+    assert ltl(g, false, .{ formula: [.Top, .G(0)] }).verdict == Verdict.Verified
+    assert ltl(g, false, .{
+        formula: [.Top, .Bottom, .R { left: 1, right: 0 }, .W { left: 0, right: 1 },
+                  .And { left: 2, right: 3 }],
+    }).verdict == Verdict.Verified
+    let q = LtlQuery {
+        formula: [.Atom(0), .F(0), .G(1)],
+        atoms: [[false, false, true]],
+    }
+    assert ltl(g, false, q).verdict == Verdict.Violated
+    q.strong.push([false, true, false])
+    assert ltl(g, false, q).verdict == Verdict.Verified
+}
+
+test "first edge, X, terminal stutter, multiple initial states and replay drift" {
+    let spec = verify.spec<LtlRequest, u64, u64>(LtlRequest {})
+    let g = explore(spec, Limits {})
+    let q = LtlQuery { formula: [.Step(0)], steps: [[true, true, true]] }
+    assert ltl(g, false, q).verdict == Verdict.Verified
+    assert ltl(g, true, q).verdict == Verdict.Violated
+    let next = LtlQuery {
+        formula: [.Step(0), .X(0), .Atom(0), .X(2), .Or { left: 1, right: 3 }],
+        steps: [[true, true, true]], atoms: [[false, false, true]],
+    }
+    assert ltl(g, false, next).verdict == Verdict.Verified
+    // X(real edge) fails exactly when the first step is completion.
+    q.formula.push(.X(0))
+    let w = ltl(g, false, q)
+    assert w.verdict == Verdict.Violated && w.prefix[0] == 1
+    assert w.cycle[0] == g.targets.len()
+    assert ltl_replay(spec, g, false, w)
+    let changed = verify.spec<LtlRequest, u64, u64>(LtlRequest { finish: false })
+    assert !ltl_replay(changed, g, false, w)
+    let both = verify.spec<LtlRequest, u64, u64>(LtlRequest { many: true })
+    let h = explore(both, Limits {})
+    let initial = ltl(h, false, .{ formula: [.Atom(0)], atoms: [[true, false, true]] })
+    assert initial.verdict == Verdict.Violated && initial.root == 1
+    assert ltl_replay(both, h, false, initial)
+    assert !ltl_replay(spec, h, false, initial)
+}
+
+test "malformed queries, incomplete graphs and product bounds fail closed" {
+    let spec = verify.spec<LtlRequest, u64, u64>(LtlRequest {})
+    let g = explore(spec, Limits {})
+    assert ltl(g, false, .{ formula: [] }).reason == LtlReason.Invalid
+    assert ltl(g, false, .{ formula: [.F(0)] }).reason == LtlReason.Invalid
+    assert ltl(g, false, .{ formula: [.Atom(0)], atoms: [[true]] }).reason == LtlReason.Invalid
+    assert ltl(g, false, .{ formula: [.Top], weak: [[true]] }).reason == LtlReason.Invalid
+    let partial = explore(spec, Limits { states: 1 })
+    assert ltl(partial, false, .{ formula: [.Top] }).reason == LtlReason.Partial
+    assert ltl(g, false, .{ formula: [.Bottom], max_nodes: 1 }).reason == LtlReason.Nodes
+    assert ltl(g, false, .{ formula: [.Bottom], max_edges: 1 }).reason == LtlReason.Edges
+    assert ltl(g, false, .{ formula: [.Top], max_trials: 1 }).reason == LtlReason.Trials
+    assert ltl(g, false, .{ formula: [.Top], max_trials: 2 }).verdict == Verdict.Verified
+    let wide = LtlQuery { formula: [.Top] }
+    for i in 0u64..64u64 { wide.formula.push(.X(i)) }
+    assert ltl(g, false, wide).reason == LtlReason.Width
+}

@@ -1,0 +1,271 @@
+namespace sanguine
+
+/// A lasso in the supplied graph. Prefix and cycle entries are CSR edge IDs.
+/// A valid negative answer has found=false. No root means no reachable run.
+pub struct FairCycle {
+    valid: bool = false,
+    found: bool = false,
+    root: u64 = 0,
+    prefix: Vec<u64> = [],
+    cycle: Vec<u64> = [],
+}
+
+priv fn fair_shape(roots: u64, offsets: Vec<u64>, targets: Vec<u64>,
+                   required: Vec<Vec<bool>>, enabled: Vec<Vec<bool>>, taken: Vec<Vec<bool>>) -> bool {
+    if offsets.len() == 0 || roots >= offsets.len() || offsets[0] != 0 { return false }
+    let n = offsets.len() - 1
+    let m = targets.len()
+    if offsets[n] != m || enabled.len() != taken.len() { return false }
+    for i in 0..n { if offsets[i] > offsets[i+1] { return false } }
+    for e in 0..m { if targets[e] >= n { return false } }
+    for j in 0..required.len() { if required[j].len() != m { return false } }
+    for j in 0..enabled.len() {
+        if enabled[j].len() != m || taken[j].len() != m { return false }
+    }
+    true
+}
+
+/// Check connectivity, closure and acceptance using only the supplied lasso.
+/// No condition restricts a finite prefix. Empty cycles are never witnesses.
+pub fn replay_fair_cycle(w: FairCycle, roots: u64, offsets: Vec<u64>, targets: Vec<u64>,
+                         required: Vec<Vec<bool>>, enabled: Vec<Vec<bool>>, taken: Vec<Vec<bool>>) -> bool {
+    if !w.valid || !w.found || w.root >= roots || w.cycle.len() == 0 { return false }
+    if !fair_shape(roots, offsets, targets, required, enabled, taken) { return false }
+    let v = w.root
+    for i in 0..w.prefix.len() {
+        let e = w.prefix[i]
+        if e < offsets[v] || e >= offsets[v+1] { return false }
+        v = targets[e]
+    }
+    let start = v
+    for i in 0..w.cycle.len() {
+        let e = w.cycle[i]
+        if e < offsets[v] || e >= offsets[v+1] { return false }
+        v = targets[e]
+    }
+    if v != start { return false }
+    for j in 0..required.len() {
+        let hit = false
+        for i in 0..w.cycle.len() {
+            if required[j][w.cycle[i]] { hit = true; break }
+        }
+        if !hit { return false }
+    }
+    for j in 0..enabled.len() {
+        let seen = false
+        let served = false
+        for i in 0..w.cycle.len() {
+            let e = w.cycle[i]
+            if enabled[j][e] { seen = true }
+            if taken[j][e] { served = true }
+        }
+        if seen && !served { return false }
+    }
+    true
+}
+
+// First Kosaraju pass. A cursor records the next outgoing edge of each
+// active DFS frame. Finite prefixes may use edges removed from the suffix.
+priv fn fair_finish(offsets: Vec<u64>, targets: Vec<u64>, reachable: buf<bool>,
+                    keep: buf<bool>) -> Vec<u64> {
+    let n = offsets.len() - 1
+    let order: Vec<u64> = []
+    let stack: Vec<u64> = []
+    let next = std.buf.filled<u64>(n, 0)
+    let seen = std.buf.filled<bool>(n, false)
+    for s in 0..n {
+        if !reachable.get(s) || seen.get(s) { continue }
+        stack.push(s)
+        seen.set(s, true)
+        next.set(s, offsets[s])
+        while stack.len() > 0 {
+            let top = stack.len() - 1
+            let v = stack[top]
+            let e = next.get(v)
+            if e == offsets[v+1] {
+                order.push(v)
+                stack.truncate(top)
+            } else {
+                next.set(v, e+1)
+                let u = targets[e]
+                if keep.get(e) && !seen.get(u) {
+                    seen.set(u, true)
+                    next.set(u, offsets[u])
+                    stack.push(u)
+                }
+            }
+        }
+    }
+    order
+}
+
+// Link consecutive witness edges by a path confined to the accepting SCC.
+priv fn fair_link(start: u64, goal: u64, offsets: Vec<u64>, targets: Vec<u64>,
+                  src: buf<u64>, keep: buf<bool>, component: buf<u64>,
+                  mut walk: Vec<u64>) -> bool {
+    if start == goal { return true }
+    let m = targets.len()
+    let via = std.buf.filled<u64>(offsets.len() - 1, m)
+    let queue: Vec<u64> = [start]
+    let cursor = 0u64
+    while cursor < queue.len() && via.get(goal) == m {
+        let v = queue[cursor]
+        cursor = cursor + 1
+        for e in offsets[v]..offsets[v+1] {
+            let u = targets[e]
+            if keep.get(e) && u != start && component.get(u) == component.get(start) && via.get(u) == m {
+                via.set(u, e)
+                queue.push(u)
+            }
+        }
+    }
+    if via.get(goal) == m { return false }
+    let reverse_path: Vec<u64> = []
+    let v = goal
+    while v != start {
+        let e = via.get(v)
+        reverse_path.push(e)
+        v = src.get(e)
+    }
+    for i in 0..reverse_path.len() { walk.push(reverse_path[reverse_path.len()-1-i]) }
+    true
+}
+
+priv fn fair_witness(roots: u64, chosen: Vec<u64>, offsets: Vec<u64>, targets: Vec<u64>,
+                     src: buf<u64>, keep: buf<bool>, component: buf<u64>, parent: buf<u64>) -> FairCycle {
+    let start = src.get(chosen[0])
+    let v = start
+    let prefix: Vec<u64> = []
+    while v >= roots {
+        let e = parent.get(v)
+        prefix.push(e)
+        v = src.get(e)
+    }
+    prefix.reverse()
+    let root = v
+    v = start
+    let walk: Vec<u64> = []
+    for i in 0..chosen.len() {
+        let e = chosen[i]
+        if !fair_link(v, src.get(e), offsets, targets, src, keep, component, mut walk) {
+            return FairCycle {}
+        }
+        walk.push(e)
+        v = targets[e]
+    }
+    if !fair_link(v, start, offsets, targets, src, keep, component, mut walk) {
+        return FairCycle {}
+    }
+    FairCycle { valid: true, found: true, root, prefix: move prefix, cycle: move walk }
+}
+
+/// Find a reachable accepting infinite path. Roots are the first roots
+/// vertices. Each row is a bit per edge. Every required row must be visited
+/// infinitely often. For each Streett pair, infinitely many enabled hits
+/// imply infinitely many taken hits. To express weak fairness use a required
+/// row marking edges that take the action or start where it is disabled.
+/// The caller supplies the completed graph, including any synthetic steps.
+pub fn fair_cycle(roots: u64, offsets: Vec<u64>, targets: Vec<u64>,
+                  required: Vec<Vec<bool>>, enabled: Vec<Vec<bool>>, taken: Vec<Vec<bool>>) -> FairCycle {
+    if !fair_shape(roots, offsets, targets, required, enabled, taken) { return FairCycle {} }
+    if roots == 0 { return FairCycle { valid: true } }
+    let n = offsets.len() - 1
+    let m = targets.len()
+    let src = std.buf.filled<u64>(m, 0)
+    let first = std.buf.filled<u64>(n, m)
+    let prev = std.buf.filled<u64>(m, m)
+    let reachable = std.buf.filled<bool>(n, false)
+    let parent = std.buf.filled<u64>(n, m)
+    let queue: Vec<u64> = []
+    for r in 0..roots { queue.push(r); reachable.set(r, true) }
+    let cursor = 0u64
+    while cursor < queue.len() {
+        let v = queue[cursor]
+        cursor = cursor + 1
+        for e in offsets[v]..offsets[v+1] {
+            let u = targets[e]
+            src.set(e, v)
+            prev.set(e, first.get(u))
+            first.set(u, e)
+            if !reachable.get(u) {
+                reachable.set(u, true)
+                parent.set(u, e)
+                queue.push(u)
+            }
+        }
+    }
+    let keep = std.buf.filled<bool>(m, true)
+    let changed = true
+    while changed {
+        changed = false
+        let order = fair_finish(offsets, targets, reachable, keep)
+        let component = std.buf.filled<u64>(n, n)
+        let members: Vec<u64> = []
+        let inside: Vec<u64> = []
+        let chosen: Vec<u64> = []
+        for i in 0..order.len() {
+            let s = order[order.len()-1-i]
+            if component.get(s) != n { continue }
+            // Transposed walk restricted to edges still allowed to recur.
+            members.clear()
+            members.push(s)
+            component.set(s, s)
+            let pos = 0u64
+            while pos < members.len() {
+                let e = first.get(members[pos])
+                pos = pos + 1
+                while e != m {
+                    let u = src.get(e)
+                    if keep.get(e) && component.get(u) == n {
+                        component.set(u, s)
+                        members.push(u)
+                    }
+                    e = prev.get(e)
+                }
+            }
+            inside.clear()
+            for k in 0..members.len() {
+                let v = members[k]
+                for e in offsets[v]..offsets[v+1] {
+                    if keep.get(e) && component.get(targets[e]) == s { inside.push(e) }
+                }
+            }
+            if inside.len() == 0 { continue }
+            chosen.clear()
+            for j in 0..required.len() {
+                for k in 0..inside.len() {
+                    let e = inside[k]
+                    if required[j][e] { chosen.push(e); break }
+                }
+            }
+            if chosen.len() < required.len() { continue }
+            let pruned = false
+            for j in 0..enabled.len() {
+                let active = false
+                let response = m
+                for k in 0..inside.len() {
+                    let e = inside[k]
+                    if enabled[j][e] { active = true }
+                    if taken[j][e] { response = e }
+                }
+                if !active { continue }
+                if response != m {
+                    chosen.push(response)
+                } else {
+                    // No response is possible inside this SCC. A fair suffix
+                    // must eventually avoid all its triggering edges.
+                    for k in 0..inside.len() {
+                        let e = inside[k]
+                        if enabled[j][e] { keep.set(e, false) }
+                    }
+                    pruned = true
+                    changed = true
+                }
+            }
+            if pruned { continue }
+            if chosen.len() == 0 { chosen.push(inside[0]) }
+            return fair_witness(roots, chosen, offsets, targets, src, keep, component, parent)
+        }
+    }
+    FairCycle { valid: true }
+}

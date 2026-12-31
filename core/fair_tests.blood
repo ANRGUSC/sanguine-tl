@@ -1,0 +1,101 @@
+namespace sanguine
+
+test "pruning an enabled edge preserves its use in a finite prefix" {
+    // 0 -> 1, 1 -> 0 and 1 -> 1. Only the loop at 1 can recur fairly.
+    let off: Vec<u64> = [0, 1, 3]
+    let dst: Vec<u64> = [1, 0, 1]
+    let en: Vec<Vec<bool>> = [[true, false, false]]
+    let tk: Vec<Vec<bool>> = [[false, false, false]]
+    let w = fair_cycle(1, off, dst, [], en, tk)
+    assert w.valid && w.found && w.root == 0
+    assert w.prefix.len() == 1 && w.prefix[0] == 0
+    assert w.cycle.len() == 1 && w.cycle[0] == 2
+    assert replay_fair_cycle(w, 1, off, dst, [], en, tk)
+    w.cycle[0] = 1
+    assert !replay_fair_cycle(w, 1, off, dst, [], en, tk)
+    w.cycle.push(0)
+    assert !replay_fair_cycle(w, 1, off, dst, [], en, tk)
+    assert replay_fair_cycle(w, 1, off, dst, [], [], [])
+    let impossible = fair_cycle(1, off, dst, en, en, tk)
+    assert impossible.valid && !impossible.found
+}
+
+test "weak fairness can hold while strong fairness fails" {
+    // Alternation 0 -> 1 -> 0 disables the action at every other state.
+    let off: Vec<u64> = [0, 1, 2]
+    let dst: Vec<u64> = [1, 0]
+    let weak: Vec<Vec<bool>> = [[false, true]]
+    let w = fair_cycle(1, off, dst, weak, [], [])
+    assert replay_fair_cycle(w, 1, off, dst, weak, [], [])
+    let strong = fair_cycle(1, off, dst, [], [[true, false]], [[false, false]])
+    assert strong.valid && !strong.found
+}
+
+test "multiple roots, required edges and a Streett response on a parallel edge" {
+    let off: Vec<u64> = [0, 0, 3, 4]
+    let dst: Vec<u64> = [1, 2, 2, 1]
+    let req: Vec<Vec<bool>> = [[true, false, false, false], [false, true, false, false]]
+    let en: Vec<Vec<bool>> = [[true, false, false, false]]
+    let tk: Vec<Vec<bool>> = [[false, false, true, false]]
+    let none = fair_cycle(1, off, dst, req, en, tk)
+    assert none.valid && !none.found
+    let w = fair_cycle(2, off, dst, req, en, tk)
+    assert w.root == 1 && w.cycle.len() >= 5
+    assert replay_fair_cycle(w, 2, off, dst, req, en, tk)
+    w.cycle.clear()
+    assert !replay_fair_cycle(w, 2, off, dst, req, en, tk)
+}
+
+test "invalid edge tables are distinct from valid empty searches" {
+    assert !fair_cycle(1, [], [], [], [], []).valid
+    assert !fair_cycle(2, [0, 1], [0], [], [], []).valid
+    assert !fair_cycle(1, [0, 2, 1], [0], [], [], []).valid
+    assert !fair_cycle(1, [0, 1], [1], [], [], []).valid
+    assert !fair_cycle(1, [0, 1], [0], [[]], [], []).valid
+    assert !fair_cycle(1, [0, 1], [0], [], [[true]], []).valid
+    assert !fair_cycle(1, [0, 1], [0], [], [[true]], [[]]).valid
+    let empty = fair_cycle(0, [0], [], [], [], [])
+    assert empty.valid && !empty.found
+}
+
+fn fair_bits(mask: u64) -> Vec<bool> {
+    [mask % 2 == 1, mask / 2 % 2 == 1, mask / 4 % 2 == 1, mask / 8 % 2 == 1]
+}
+
+test "exhaust all 4096 single requirement and Streett labelings of the full two-state graph" {
+    let off: Vec<u64> = [0, 2, 4]
+    let dst: Vec<u64> = [0, 1, 0, 1]
+    for r in 0u64..16u64 {
+        let req: Vec<Vec<bool>> = [fair_bits(r)]
+        for a in 0u64..16u64 {
+            let en: Vec<Vec<bool>> = [fair_bits(a)]
+            for b in 0u64..16u64 {
+                let tk: Vec<Vec<bool>> = [fair_bits(b)]
+                // The six possible recurrent edge sets are the two loops
+                // alone or both crossing edges with any subset of loops.
+                let expected = false
+                for support in [1u64, 8u64, 6u64, 7u64, 14u64, 15u64] {
+                    if (support & r) != 0 && ((support & a) == 0 || (support & b) != 0) {
+                        expected = true
+                    }
+                }
+                let w = fair_cycle(1, off, dst, req, en, tk)
+                assert w.valid && w.found == expected
+                if expected { assert replay_fair_cycle(w, 1, off, dst, req, en, tk) }
+            }
+        }
+    }
+}
+
+test "deep chain to a self-loop uses iterative traversal" {
+    let n = 20000u64
+    let off: Vec<u64> = [0]
+    let dst: Vec<u64> = []
+    for i in 0u64..n {
+        off.push(i+1)
+        if i+1 < n { dst.push(i+1) } else { dst.push(i) }
+    }
+    let w = fair_cycle(1, off, dst, [], [], [])
+    assert w.prefix.len() == n-1 && w.cycle.len() == 1
+    assert replay_fair_cycle(w, 1, off, dst, [], [], [])
+}
