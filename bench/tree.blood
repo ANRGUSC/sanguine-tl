@@ -1,0 +1,88 @@
+namespace bench.tree
+
+@derive(Copy)
+struct Tree { size: u64 }
+
+impl verify.Model<u64, u64> for Tree {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+
+    fn actions(m: Self, s: u64, mut out: Vec<u64>) {
+        if 2u64 * s + 1 < m.size { out.push(1) }
+        if 2u64 * s + 2 < m.size { out.push(2) }
+    }
+
+    fn step(m: Self, s: u64, a: u64) -> Option<u64> {
+        let t = 2u64 * s + a
+        if (a == 1 || a == 2) && t < m.size { .Some(t) } else { .None }
+    }
+
+    fn check(m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if s >= m.size {
+            broken.push(verify.FailureId.in_suite("tree", "range", .Custom("out of range")))
+        }
+    }
+}
+
+// Check the full row structure, including the empty rows at leaves.
+fn run_tree(n: u64) -> bool {
+    let spec = verify.spec<Tree, u64, u64>(Tree { size: n })
+    let g = sanguine.explore(spec, sanguine.Limits {})
+    if !g.complete || g.roots != 1 || g.states.len() != n { return false }
+    if g.offsets.len() != n + 1 || g.targets.len() != n - 1 || g.actions.len() != n - 1 { return false }
+    let next = 1u64
+    for i in 0u64..n {
+        if g.states[i] != i || g.offsets[i] != next - 1 { return false }
+        for a in 1u64..3u64 {
+            if i * 2 + a < n {
+                if g.targets[next - 1] != next || g.actions[next - 1] != a { return false }
+                next = next + 1
+            }
+        }
+    }
+    if next != n || g.offsets[n] != n - 1 { return false }
+    let depth = 0u64
+    let v = n
+    while v > 1 {
+        depth = depth + 1
+        v = v / 2
+    }
+    if g.depth != depth { return false }
+    let hit = sanguine.reach(g, n - 1)
+    if !(hit.verdict is .Witness) || hit.state != n - 1 { return false }
+    if !(sanguine.reach(g, n).verdict is .Unreachable) { return false }
+    if !(sanguine.invariant(spec, g).verdict is .Verified) { return false }
+    sanguine.replay(spec, g, hit.state)
+}
+
+// Blood's native verify.Space has no public edge iterator. Cross-check
+// its safety verdict, exhaustion, all admitted states and the edge count.
+fn run_native(n: u64) -> bool {
+    let spec = verify.spec<Tree, u64, u64>(Tree { size: n })
+    let r = spec.try_explore(.{})
+    if !(r.verdict is .Proved { .. }) || !r.space.is_exhausted() { return false }
+    if r.space.states_len() != n || r.space.generated_edges() != n - 1 { return false }
+    for i in 0u64..n {
+        if (r.space.get_cloned(i) ?? n) != i { return false }
+    }
+    true
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let n = std.num.parse_u64(args.get_cloned(0) ?? "0")?
+        let mode = args.get_cloned(1) ?? ""
+        let ok = if n == 0 || n > 1000000 { false } else {
+            match mode {
+                "sanguine" => run_tree(n),
+                "native" => run_native(n),
+                _ => false,
+            }
+        }
+        if ok {
+            std.sys.Stdio.write_out("ok $mode $n\n")?
+        } else {
+            std.sys.Stdio.write_out("failed $mode $n\n")?
+        }
+    }
+}

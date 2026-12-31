@@ -27,3 +27,19 @@ jobs:
           rustc --version
           blood --version
           /usr/bin/time -f '%M KiB' true
+      - name: Resolve dependencies and check workspace
+        run: |
+          blood pkg lock
+          cat package.lock
+          blood check --frozen
+      - name: Native tests
+        run: BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native --show-output
+      - name: Validate benchmark driver and measure matched trees
+        run: |
+          python3 -m unittest discover -s scripts
+          python3 scripts/benchmark.py --repeat 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tree-measurements
+          path: measurements.json
+          if-no-files-found: error
