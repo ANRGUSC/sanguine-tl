@@ -38,6 +38,18 @@ fn violation(g: sanguine.Graph<u64, u64>, goal: Vec<bool>, w: sanguine.LtlResult
     accepts && pos == start && w.cycle.len() > 0
 }
 
+fn same_rows(g: sanguine.Graph<u64, u64>, m: Table, n: u64) -> bool {
+    if !g.complete || g.roots != 1 || g.states.len() != n { return false }
+    if g.targets.len() != m.targets.len() { return false }
+    for s in 0u64..n {
+        if g.states[s] != s || g.offsets[s+1] != m.offsets[s+1] { return false }
+        for e in g.offsets[s]..g.offsets[s+1] {
+            if g.targets[e] != m.targets[e] || g.actions[e] != e-g.offsets[s] { return false }
+        }
+    }
+    true
+}
+
 pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
     provide { std.sys.Host } {
         let input = std.bytes.Bytes.new()
@@ -62,15 +74,46 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
         }
         if i != fields.len() { return }
         let spec = verify.spec<Table, u64, u64>(move m)
-        let g = sanguine.explore(spec, sanguine.Limits {})
-        if !g.complete || g.roots != 1 || g.states.len() != n { return }
-        if g.targets.len() != spec.model.targets.len() { return }
-        for s in 0u64..n {
-            if g.states[s] != s || g.offsets[s+1] != spec.model.offsets[s+1] { return }
-            for e in g.offsets[s]..g.offsets[s+1] {
-                if g.targets[e] != spec.model.targets[e] || g.actions[e] != e-g.offsets[s] { return }
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "safety" {
+            let atoms: Vec<Vec<bool>> = [goal.clone()]
+            let formula: Vec<sanguine.CtlNode> = [.Atom(0), .AG(0)]
+            let query = sanguine.LtlQuery {
+                atoms: [goal.clone()], formula: [.Atom(0), .G(0)], max_trials: 0,
             }
+            let first: Vec<bool> = []
+            for rep in 0u64..4u64 {
+                let start = std.sys.Clock.now()
+                let graph = sanguine.explore(spec, sanguine.Limits {})
+                let build_ns = std.sys.Clock.now() - start
+                if !same_rows(graph, spec.model, n) { return }
+                let t = std.sys.Clock.now()
+                let labels = sanguine.ctl(graph, false, atoms, formula)
+                let ctl_ns = std.sys.Clock.now() - t
+                let begin = std.sys.Clock.now()
+                let ltl = sanguine.ltl(graph, false, query)
+                let ltl_ns = std.sys.Clock.now() - begin
+                if labels.labels.len() != n || ltl.verdict != labels.verdict { return }
+                if ltl.verdict is .Violated {
+                    if labels.labels[0] || !sanguine.ltl_replay(spec, graph, false, ltl) { return }
+                } else if ltl.verdict != sanguine.Verdict.Verified || !labels.labels[0] { return }
+                if rep == 0 {
+                    let bits: Vec<str> = []
+                    for bit in labels.labels {
+                        first.push(bit)
+                        if bit { bits.push("1") } else { bits.push("0") }
+                    }
+                    let row = std.text.join(bits, "")
+                    std.sys.Stdio.write_out("labels $row\n")?
+                } else {
+                    for j in 0u64..n { if labels.labels[j] != first[j] { return } }
+                }
+                std.sys.Stdio.write_out("$rep $build_ns $ctl_ns $ltl_ns\n")?
+            }
+            return
         }
+        let g = sanguine.explore(spec, sanguine.Limits {})
+        if !same_rows(g, spec.model, n) { return }
         let atoms: Vec<Vec<bool>> = [goal.clone()]
         let formula: Vec<sanguine.CtlNode> = [.Atom(0), .EF(0), .AG(1)]
         let q = sanguine.LtlQuery {

@@ -227,11 +227,61 @@ priv fn ltl_project(base: LtlEdges, via: Vec<u64>, edges: Vec<u64>) -> Vec<u64> 
     ids
 }
 
+// Every vertex of a complete explored snapshot is reachable. Without fairness,
+// every finite path extends to an infinite one under both completion policies.
+// Thus G atom reduces to a scan, with no temporal product or SCC search.
+priv fn ltl_safety<S, A>(g: Graph<S, A>, tlc: bool, truth: Vec<bool>) -> LtlResult {
+    for s in 0u64..truth.len() {
+        if truth[s] { continue }
+        let states = path(g, s)
+        if states.len() == 0 { return LtlResult { reason: .Internal } }
+        let prefix: Vec<u64> = []
+        for j in 1u64..states.len() {
+            let u = states[j - 1]
+            let e = g.offsets[u]
+            while e < g.offsets[u + 1] && g.targets[e] != states[j] { e = e + 1 }
+            if e == g.offsets[u + 1] { return LtlResult { reason: .Internal } }
+            prefix.push(e)
+        }
+        // Follow one successor until a repeated vertex or legal stutter.
+        // Keep the bad state on the path even if the cycle starts later.
+        let seen = std.Map.new<u64, u64>()
+        let tail: Vec<u64> = []
+        let v = s
+        let cycle: Vec<u64> = []
+        while true {
+            if tlc || g.offsets[v] == g.offsets[v+1] {
+                for e in tail { prefix.push(e) }
+                cycle.push(g.targets.len())
+                break
+            }
+            if seen.get_cloned(v) is Option.Some(start) {
+                for k in 0u64..start { prefix.push(tail[k]) }
+                for k in start..tail.len() { cycle.push(tail[k]) }
+                break
+            }
+            seen.insert(v, tail.len())
+            let e = g.offsets[v]
+            tail.push(e)
+            v = g.targets[e]
+        }
+        return LtlResult { verdict: .Violated, reason: .Decided, root: states[0], prefix, cycle }
+    }
+    LtlResult { verdict: .Verified, reason: .Decided }
+}
+
 /// Universal fair-path LTL on a complete immutable graph. TLC adds an
 /// optional stutter everywhere. Terminal adds one just at dead ends.
 pub fn ltl<S, A>(g: Graph<S, A>, tlc: bool, q: LtlQuery) -> LtlResult {
     if !g.complete { return LtlResult { reason: .Partial } }
     if !ltl_valid(q, g.states.len(), g.targets.len()) { return LtlResult { reason: .Invalid } }
+    if q.weak.len() == 0 && q.strong.len() == 0 && q.formula.len() == 2 {
+        if q.formula[0] is LtlNode.Atom(a) {
+            if q.formula[1] is LtlNode.G(child) {
+                if child == 0 { return ltl_safety(g, tlc, q.atoms[a]) }
+            }
+        }
+    }
     let layout = ltl_layout(q.formula)
     if layout.combinations == 0 { return LtlResult { reason: .Width } }
     if q.max_nodes != 0 && g.roots > q.max_nodes { return LtlResult { reason: .Nodes } }

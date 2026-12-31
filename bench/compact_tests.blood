@@ -1,0 +1,44 @@
+namespace bench.compact
+
+test "Raft progress failure requires an advancing acknowledgment" {
+    assert bfs(.Raft, 1, 4, 10, 10) == "safe_through"
+    assert bfs(.Raft, 1, 5, 0, 10) == "safe_through"
+    assert bfs(.Raft, 1, 5, 1, 10) == "violation 4"
+    assert replay(.Raft, 0, 4096, 3, [3,4,4095]) == "unknown"
+    assert replay(.Raft, 1, 4096, 3, [0,4,5]) == "violation 0 4"
+    assert replay(.Raft, 1, 5, 2, [4,5]) == "unknown"
+    assert replay(.Raft, 1, 5, 1, [4,4]) == "unknown"
+}
+
+test "Reno threshold fails on a repeated timeout only" {
+    assert bfs(.Reno, 0, 16, 5, 500) == "safe_through"
+    assert bfs(.Reno, 1, 2, 1, 10) == "safe_through"
+    assert bfs(.Reno, 1, 2, 2, 10) == "violation 1 1"
+    assert replay(.Reno, 1, 4096, 3, [4095,0,1]) == "violation 4095 0 1"
+    assert replay(.Reno, 0, 4096, 3, [4095,0,1]) == "unknown"
+}
+
+test "Ring wrap fails only when content reveals the skipped slot" {
+    assert bfs(.Ring, 0, 2, 8, 500) == "safe_through"
+    assert bfs(.Ring, 1, 2, 3, 500) == "safe_through"
+    assert bfs(.Ring, 1, 2, 4, 500) == "violation 0 1 0 0"
+    assert bfs(.Ring, 1, 1, 10, 500) == "safe_through"
+    assert bfs(.Ring, 0, 2, 8, 1) == "unknown"
+    assert replay(.Ring, 1, 2, 4, [1,0,1,1]) == "violation 1 0 1 1"
+}
+
+test "generated transitions agree with independent native replay across histories" {
+    for model in [Family.Raft, Family.Reno, Family.Ring] {
+        for fault in [0u64, 1u64] {
+            let s = initial(model)
+            assert search_initial(model) == s
+            for j in 0u64..128u64 {
+                assert search_bad(model, s) == bad(model, s)
+                for i in 0u64..4096u64 {
+                    assert search_step(model, fault, s, i) == transition(model, fault, s, i)
+                }
+                s = transition(model, fault, s, (j * 1297 + j / 3) % 4096)
+            }
+        }
+    }
+}

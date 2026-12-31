@@ -69,19 +69,8 @@ impl Model for Table {
     }
 }
 
-fn measure() {
-    let mut text = String::new();
-    io::stdin().read_to_string(&mut text).unwrap();
-    let mut ints = text.split_whitespace().map(|x| x.parse::<usize>().unwrap());
-    let n = ints.next().unwrap();
-    let mut m = Table { labels: Vec::new(), rows: Vec::new() };
-    for _ in 0..n {
-        m.labels.push(ints.next().unwrap() == 1);
-        let k = ints.next().unwrap();
-        m.rows.push(ints.by_ref().take(k).collect());
-    }
-    assert!(ints.next().is_none());
-    let g = Graph::explore(&m, Mode::Terminal, Default::default()).unwrap();
+fn check_rows(g: &Graph<'_, Table>, m: &Table) {
+    let n = m.rows.len();
     assert_eq!(g.states().len(), n);
     assert_eq!(g.initial(), &[0]);
     for (s, row) in m.rows.iter().enumerate() {
@@ -96,6 +85,60 @@ fn measure() {
             assert_eq!((edges[j].action,edges[j].to),(Some(j),t));
         }
     }
+}
+
+// Rebuild once per trial, and time the two queries on the same stored graph.
+fn safety(m: &Table) {
+    let labels = m.labels.clone();
+    let ctl = Ctl::state("safe", move |s: &usize| labels[*s]).ag();
+    let labels = m.labels.clone();
+    let ltl = Formula::state("safe", move |s: &usize| labels[*s]).always();
+    let mut first = None;
+    for rep in 0..4 {
+        let start = Instant::now();
+        let g = Graph::explore(m, Mode::Terminal, Default::default()).unwrap();
+        let build_ns = start.elapsed().as_nanos();
+        check_rows(&g, m);
+        let start = Instant::now();
+        let labels = g.ctl_labels(&ctl).unwrap();
+        let ctl_ns = start.elapsed().as_nanos();
+        let start = Instant::now();
+        let result = g.check(&ltl, &[]);
+        let ltl_ns = start.elapsed().as_nanos();
+        match result {
+            Verdict::Verified => assert!(labels[0]),
+            Verdict::Violated(t) => {
+                assert!(!labels[0] && g.replay(&t));
+                assert_eq!(g.holds(&t, &ltl), Some(false));
+            }
+            x => panic!("inconclusive safety query {x:?}"),
+        }
+        assert_eq!(labels.len(), m.rows.len());
+        if let Some(previous) = &first {
+            assert_eq!(previous, &labels);
+        } else {
+            println!("labels {}", labels.iter().map(|x| if *x {'1'} else {'0'}).collect::<String>());
+            first = Some(labels);
+        }
+        println!("{rep} {build_ns} {ctl_ns} {ltl_ns}");
+    }
+}
+
+fn measure(large: bool) {
+    let mut text = String::new();
+    io::stdin().read_to_string(&mut text).unwrap();
+    let mut ints = text.split_whitespace().map(|x| x.parse::<usize>().unwrap());
+    let n = ints.next().unwrap();
+    let mut m = Table { labels: Vec::new(), rows: Vec::new() };
+    for _ in 0..n {
+        m.labels.push(ints.next().unwrap() == 1);
+        let k = ints.next().unwrap();
+        m.rows.push(ints.by_ref().take(k).collect());
+    }
+    assert!(ints.next().is_none());
+    if large { return safety(&m); }
+    let g = Graph::explore(&m, Mode::Terminal, Default::default()).unwrap();
+    check_rows(&g, &m);
     let labels = m.labels.clone();
     let ctl = Ctl::state("goal", move |s: &usize| labels[*s]).ef().ag();
     let labels = m.labels.clone();
@@ -132,7 +175,8 @@ fn main() {
     match args[1].as_str() {
         "2pc" => twopc::fixture(args[2].parse().unwrap()),
         "raft" => raft::fixture(args[2].parse().unwrap(), args[3].parse().unwrap()),
-        "measure" => measure(),
-        _ => panic!("expected 2pc, raft or measure"),
+        "measure" => measure(false),
+        "safety" => measure(true),
+        _ => panic!("expected 2pc, raft, measure or safety"),
     }
 }
