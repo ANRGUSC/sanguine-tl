@@ -1,59 +1,9 @@
 namespace bench.compact
 
-// Total, bounded component models matching stateright-tl's symbolic
-// workloads (4795efe1). The emitter and concrete execution paths are
-// independent. Fields refer to the old state throughout each update.
-// Lines: initial words, one postfix update per word, bad-state predicate.
+// Native search uses generated transitions. Independent direct implementations
+// below validate concrete witnesses against the protocol component rules.
 @derive(Copy, Eq)
 enum Family { Raft, Reno, Ring }
-
-fn raft_code(fault: u64) -> Vec<str> {
-    let advance = "s0 i lt"
-    let matched = "$advance i s0 pick"
-    let next = "s1 i 1 add lt i 1 add s1 pick"
-    let pause = "$advance $fault s2 pick"
-    let a = "$matched i s0 lt s0 i pick eq"
-    let b = "$next i 1 add s1 lt s1 i 1 add pick eq"
-    let c = "$advance $matched s0 eq 0 eq eq"
-    let d = "$pause s2 $advance 0 eq 1 0 pick 0 pick eq"
-    let valid = "$d $c $b $a 1 0 pick 0 pick 0 pick 0 pick"
-    ["3 5 1 0", matched, next, pause, "$valid 0 eq", "s3"]
-}
-
-fn reno_code(fault: u64) -> Vec<str> {
-    let timeout = "i 2 mod"
-    let half = "i 2 div 512 mul"
-    let cut = "$half 2048 lt 2048 $half pick"
-    let window = "$cut 65536 lt $cut 65536 pick 3072 add"
-    let cw = "$timeout 1024 s2 s0 $window pick pick"
-    let prior = if fault == 1 { "0" } else { "s1" }
-    let th = "$timeout s3 $prior $cut pick s2 s1 $cut pick pick"
-    let fast = "$timeout 0 eq"
-    let rto = "$timeout 1 s3 pick"
-    let repeat_ok = "s3 $th s1 eq 1 pick"
-    let timeout_ok = "$repeat_ok $fast 0 eq $rto $cw 1024 eq 1 0 pick 0 pick 0 pick 0 pick"
-    let unchanged = "$rto s3 eq $fast s2 eq $th s1 eq $cw s0 eq 1 0 pick 0 pick 0 pick 0 pick"
-    let loss_ok = "s2 $unchanged 1 pick $fast 1 0 pick 0 pick"
-    let valid = "$timeout $timeout_ok $loss_ok pick $cw 1024 lt 0 eq $th 2048 lt 0 eq 1 0 pick 0 pick 0 pick"
-    ["2048 1048576 0 0 0", cw, th, fast, rto, "$valid 0 eq", "s4"]
-}
-
-fn ring_code(fault: u64) -> Vec<str> {
-    let advance = "s0 1 add 4 mod"
-    let read = if fault == 1 { "s0 3 eq 1 $advance pick" } else { advance }
-    let slot = "$read 3 add 4 mod"
-    let head = "s0 2 eq s3 s0 1 eq s2 s0 0 eq s1 s4 pick pick pick"
-    ["0 0 0 0 0 0 0 0 0", read, "$slot 0 eq i s1 pick", "$slot 1 eq i s2 pick",
-     "$slot 2 eq i s3 pick", "$slot 3 eq i s4 pick", "s6", "s7", "s8", "i", "$head s5 eq 0 eq"]
-}
-
-fn program(model: Family, fault: u64) -> Vec<str> {
-    match model {
-        .Raft => raft_code(fault),
-        .Reno => reno_code(fault),
-        .Ring => ring_code(fault),
-    }
-}
 
 // Compact fixed-sized keys. Neither BFS depth nor history is part of the key.
 @derive(Copy, Eq, Hash)
@@ -164,9 +114,9 @@ fn replay(model: Family, fault: u64, choices: u64, depth: u64, actions: Vec<u64>
 }
 
 fn bfs(model: Family, fault: u64, choices: u64, depth: u64, limit: u64) -> str {
-    let start = initial(model)
+    let start = search_initial(model)
     if limit == 0 { return "unknown" }
-    if bad(model, start) { return "violation" }
+    if search_bad(model, start) { return "violation" }
     let seen = std.Map.new<Words, u64>()
     seen.insert(start, 0)
     let queue: Vec<Words> = [start]
@@ -179,8 +129,8 @@ fn bfs(model: Family, fault: u64, choices: u64, depth: u64, limit: u64) -> str {
         while head < end {
             let s = queue[head]
             for i in 0u64..choices {
-                let t = transition(model, fault, s, i)
-                if bad(model, t) {
+                let t = search_step(model, fault, s, i)
+                if search_bad(model, t) {
                     let inputs: Vec<u64> = [i]
                     let cur = head
                     while cur > 0 {
@@ -219,7 +169,6 @@ fn run(args: Vec<str>) -> str fails { std.Malformed, std.Overflow } {
         return replay(model, fault, choices, depth, actions)
     }
     if args.len() != 5 { return "unknown" }
-    if args[4] == "emit" { return std.text.join(program(model, fault), "\n") }
     if args[4] == "bfs" { return bfs(model, fault, choices, depth, 500000) }
     "unknown"
 }

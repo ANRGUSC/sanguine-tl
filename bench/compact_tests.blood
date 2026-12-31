@@ -26,3 +26,19 @@ test "Ring wrap fails only when content reveals the skipped slot" {
     assert bfs(.Ring, 0, 2, 8, 1) == "unknown"
     assert replay(.Ring, 1, 2, 4, [1,0,1,1]) == "violation 1 0 1 1"
 }
+
+test "generated transitions agree with independent native replay across histories" {
+    for model in [Family.Raft, Family.Reno, Family.Ring] {
+        for fault in [0u64, 1u64] {
+            let s = initial(model)
+            assert search_initial(model) == s
+            for j in 0u64..128u64 {
+                assert search_bad(model, s) == bad(model, s)
+                for i in 0u64..4096u64 {
+                    assert search_step(model, fault, s, i) == transition(model, fault, s, i)
+                }
+                s = transition(model, fault, s, (j * 1297 + j / 3) % 4096)
+            }
+        }
+    }
+}

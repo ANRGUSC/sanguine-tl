@@ -134,6 +134,7 @@ jobs:
           echo "COMPACT=$RUNNER_TEMP/compact" >> "$GITHUB_ENV"
           echo "SRTL_CLI=$RUNNER_TEMP/ref/release/srtl-symbolic" >> "$GITHUB_ENV"
       - run: |
+          python3 pilot/generate.py --check
           python3 -m unittest discover -s pilot -v
           python3 pilot/measure.py
       - uses: actions/upload-artifact@v4

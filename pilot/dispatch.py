@@ -6,7 +6,7 @@ import os
 import subprocess
 import time
 
-from terms import Model
+from models import build
 import solvers
 
 
@@ -74,13 +74,13 @@ def check(model, choices, depth, fault=False, backend='auto', timeout=10.0):
                     raise ValueError('native search incomplete')
             else:
                 if encoded is None:
-                    encoded = Model.read(native('emit'), choices, depth)
+                    encoded = build(model, choices, depth, fault)
                 path = {'z3': solvers.z3, 'manyan': solvers.manyan}[engine](encoded, run)
             if path is not None:
                 if len(path) > depth or any(not 0 <= i < choices for i in path):
                     raise ValueError('invalid witness')
                 replay = native('replay', path).split()
-                if replay[:1] != ['violation'] or not 1 < len(replay) <= len(path)+1:
+                if replay[:1] != ['violation'] or not 1 <= len(replay) <= len(path)+1:
                     raise ValueError('replay failed')
                 short = list(map(int, replay[1:]))
                 if short != path[:len(short)]:
