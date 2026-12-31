@@ -116,3 +116,25 @@ test "malformed queries, incomplete graphs and product bounds fail closed" {
     for i in 0u64..64u64 { wide.formula.push(.X(i)) }
     assert ltl(g, false, wide).reason == LtlReason.Width
 }
+
+test "G atom preserves a bad prefix, closes cycles and respects fair paths" {
+    let spec = verify.spec<LtlRequest, u64, u64>(LtlRequest {})
+    let g = explore(spec, Limits {})
+    let q = LtlQuery {
+        atoms: [[true, false, true]], formula: [.Atom(0), .G(0)], max_trials: 1,
+    }
+    let w = ltl(g, false, q)
+    assert w.verdict == Verdict.Violated && w.prefix[0] == 0 && w.cycle.len() == 2
+    assert ltl_replay(spec, g, false, w)
+    let t = ltl(g, true, q)
+    assert t.cycle.len() == 1 && t.cycle[0] == g.targets.len()
+    assert ltl_replay(spec, g, true, t)
+    let end = ltl(g, false, .{ atoms: [[true,true,false]], formula: [.Atom(0), .G(0)] })
+    assert end.prefix[0] == 1 && end.cycle[0] == g.targets.len()
+    assert ltl_replay(spec, g, false, end)
+    q.weak.push([false,true,false])
+    assert ltl(g, false, q).reason == LtlReason.Trials
+    assert ltl(g, false, .{ atoms: [[true]], formula: [.Atom(0), .G(0)] }).reason == LtlReason.Invalid
+    let partial = explore(spec, Limits { states: 1 })
+    assert ltl(partial, false, q).reason == LtlReason.Partial
+}
