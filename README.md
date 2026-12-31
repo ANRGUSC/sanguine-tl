@@ -121,10 +121,14 @@ SRTL stores outgoing vectors per state. Sanguine-TL packs edges into contiguous 
 
 ## Experimental dispatch
 
-The [compact safety experiment](pilot/README.md) generates Blood search
-and solver queries from one definition. It is opt-in and limited to three
-bounded component families. The ordinary graph checker retains its native
-API. On a complete graph with no fairness, G of a single state atom uses
-a reachable-state scan and builds a replayable lasso if the atom fails.
-This case allocates no product, so product limits do not apply. General
-LTL and fair paths continue through the full temporal checker.
+The [integrated planner](pilot/INTEGRATED.md) accepts one frontend query
+and a compact transition model, a complete graph or a bounded protocol export.
+Use it for new models. It can select exact tuple BFS, Manyan or Z3 for
+bounded state safety. Its BFS runs in Python. The [original experiment](pilot/README.md)
+retains generated native Blood kernels for three named component families.
+
+The opt-in Blood API sanguine.ltl_planned specializes local state and
+step predicates, invariants and forbidden events. The frontend wire worker
+uses this planner. Fair LTL always goes through the full temporal checker.
+The compact path declines fairness. See [experimental notes](pilot/PAPER.md)
+for workloads, validation, raw data and limits of the comparison.
