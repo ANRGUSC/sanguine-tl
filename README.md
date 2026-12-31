@@ -2,7 +2,7 @@
 
 Sanguine-TL is a research project at USC ANRG on temporal model checking for [Blood](https://github.com/anomalyco/blood). It supports exact exploration, safety, reachability, nested CTL and fair linear temporal logic (LTL).
 
-The project builds on experience with [Stateright-TL](https://github.com/ANRGUSC/stateright-tl) and the [Stateright Frontends Blood client](https://github.com/ANRGUSC/stateright-frontends/tree/main/blood). The native prototype has no implementation-level proof. Epistemic operators remain a research goal.
+The project builds on experience with [Stateright-TL](https://github.com/ANRGUSC/stateright-tl) and the [Stateright Frontends Blood client](https://github.com/ANRGUSC/stateright-frontends/tree/main/blood). The native prototype has no implementation-level proof.
 
 ## Run the prototype
 
@@ -47,7 +47,7 @@ The [benchmark](bench/README.md) checks trees through one million states. It rec
 | Blood verify | 106.063 ms | 111,540 KiB |
 | Standalone Rust control | 167.772 ms | 114,492 KiB |
 
-These measurements include startup, checks and teardown. The Rust control is a separate implementation. Blood verify performs fewer checks. This synthetic result establishes feasibility on one runner. Comparison with Stateright-TL on protocol workloads remains open.
+These measurements include startup, checks and teardown. The Rust control is a separate implementation. Blood verify performs fewer checks. This synthetic result establishes feasibility on one runner. End-to-end exploration comparisons on protocol workloads remain open.
 
 ## Temporal queries
 
@@ -97,6 +97,29 @@ Use [ctl_star](core/star.blood) for nested path quantifiers with state atoms. Su
 [Grouped diagnostics](core/groups.blood) use caller-supplied keys. Check coverage before interpreting empty groups. Finite state and edge scans can be complete. Temporal groups sample counterexamples and do not enumerate all failing behaviors.
 
 Build the worker with `blood build --release --frozen wire.main -o /tmp/sanguine-worker`. The [Python bridge](adapter/README.md) connects it to both Stateright wire formats and can compare two Rust engines on the same rows. Run `python3 -m unittest discover -s adapter -v` for local validation. The native workflow supplies the executables and frontend for integration tests.
+
+## Knowledge on a stored graph
+
+[knowledge](core/knowledge.blood) takes a complete graph, one row of exact observation IDs per agent, a nonempty list of distinct agent indices, a knowledge operator and a Boolean fact per state. Two states are indistinguishable to an agent exactly when its IDs agree. Observations represent current local information. Supply history explicitly in the model if needed.
+
+| Operator | States where the fact must hold |
+|---|---|
+| Individual | All states indistinguishable to the one selected agent |
+| Everyone | All states indistinguishable to any selected agent |
+| Distributed | All states consistent with the tuple of selected observations |
+| Common | All states reachable through any finite chain of individual indistinguishability links |
+
+A decisive result labels every state and reports whether all initial states satisfy the formula. Feed the labels into a temporal query or another knowledge operator. Check for Inconclusive first. The [composition tests](core/knowledge_tests.blood) show both orders. These are Blood APIs. The frontend wire vocabulary is unchanged.
+
+## Symbolic CTL prototype
+
+[symbolic_ctl](core/diagram.blood) accepts the same graph, completion flag, atom rows and formula as ctl, followed by a node budget. It builds a reduced ordered binary decision diagram for the transition relation using interleaved source and destination bits of BFS IDs. Temporal operators use symbolic predecessors and fixed points. Negation stays within the valid state IDs. This prototype uses ordinary CTL without fairness. It still explores the model explicitly and rebuilds the diagram per call.
+
+The budget counts both terminals and all unique intermediate nodes. Zero disables the bound. Exhaustion returns Inconclusive. The bound excludes the operation cache and graph storage. Use explicit CTL by default until measurements for the target workload support switching.
+
+[Reference tests](checks/cross_tests.blood) compare 800 knowledge cases with a direct relation oracle and 81,920 symbolic queries with explicit CTL. They enumerate all three-state relations, goal sets and two completion modes for ten CTL formulas. The until guard varies with the relation.
+
+Run `python3 protocols/reuse.py` after dependency setup. For 2PC the local observation is each manager's own four-valued state. The fact means every manager has committed or aborted. A separate Python calculation compares every knowledge label. For 2PC and bounded Raft the test checks every AG EF goal label against explicit Blood and Rust SRTL. Output in `protocols/target/reuse.json` includes nanosecond timings with the first sample as warmup. Symbolic timings include diagram construction. All timings exclude graph exploration. See [model bounds](protocols/README.md).
 
 ## Temporal performance
 

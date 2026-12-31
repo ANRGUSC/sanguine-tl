@@ -87,7 +87,8 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
             if agents > 0 {
                 for kind in [sanguine.Knowledge.Individual, sanguine.Knowledge.Everyone,
                              sanguine.Knowledge.Distributed, sanguine.Knowledge.Common] {
-                    let selected = if kind == sanguine.Knowledge.Individual { [0u64] } else { group.clone() }
+                    let one: Vec<u64> = [0u64]
+                    let selected = if kind == sanguine.Knowledge.Individual { one.clone() } else { group.clone() }
                     let r = sanguine.knowledge(g, views, selected, kind, goal)
                     if r.labels.len() != n { return }
                     for bit in r.labels {
