@@ -91,6 +91,19 @@ class GenericTests(TestCase):
         self.assertEqual(r['verdict'], 'violation')
         self.assertEqual(r['inputs'], [511])
 
+    def test_probe_completeness(self):
+        small = Model((0,), (0,), 's0', 16, 15)
+        r = generic.check(small)
+        self.assertEqual(r['verdict'], 'safe_through')
+        self.assertTrue(r['attempts'][0]['exhausted'])
+        # Exactly 4096 transitions by depth 128. First violation at 129.
+        late = Model((0,), (('add', 's0', 1),), ('eq', 's0', 129), 32, 129)
+        with mock.patch('generic._solve', side_effect=OSError('unavailable')):
+            r = generic.check(late)
+        self.assertEqual(r['attempts'][0]['status'], 'no witness')
+        self.assertEqual(r['attempts'][0]['transitions'], 4096)
+        self.assertEqual((r['verdict'], len(r['inputs'])), ('violation', 129))
+
     def test_invalid_requests(self):
         m = two_phase()
         with self.assertRaises(TypeError):

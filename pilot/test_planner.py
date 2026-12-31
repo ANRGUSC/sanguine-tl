@@ -33,6 +33,12 @@ class Routing(unittest.TestCase):
         req['nodes'] = [node('state',name='safe'), node('and',0,0), node('always',1)]
         self.assertEqual(check(m, req)['verdict'], 'violation')
 
+    @patch('field.check', side_effect=AssertionError('root mismatch entered worker'))
+    def test_export_roots(self, _):
+        table = dict(initial=[0,1], edges=[[],[]], bad=[False,True],
+                     depth=0, expanded=0, native=[1], explore_ms=0)
+        self.assertEqual(check(BoundedExport(table,None), safety())['verdict'], 'unknown')
+
     @patch('generic.check', side_effect=AssertionError('unexpected bounded reduction'))
     def test_no_shortcuts(self, _):
         m = two_phase()

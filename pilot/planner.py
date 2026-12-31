@@ -88,6 +88,9 @@ def check(source, request, *, atoms=None, backend='auto', timeout=10.0, worker=N
         # Preserve bounded semantics even when the export has no failures.
         if request != safety() or atoms is not None or backend != 'auto':
             return unknown('bounded protocol export supports only G safe')
+        roots = source.table.get('initial')
+        if roots != request['initial'] or any(type(i) is not int for i in roots):
+            return unknown('initial states disagree')
         report = field.check(worker or os.environ['SANGUINE_WORKER'],
                              'bounded-export', source.table, source.scratch)
         return dict(report, scope='bounded', backend='blood', plan='invariant/reach/G')

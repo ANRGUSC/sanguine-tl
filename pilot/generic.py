@@ -86,14 +86,20 @@ def _bfs(m, stop, stats, probe):
     # transitions and predicate are independent of the path taken.
     todo = deque([(m.initial, 0)])
     parent = {m.initial: None}
-    width = min(m.choices, 8) if probe else m.choices
-    depth = min(m.depth, 4) if probe else m.depth
+    # For modest alphabets actually try the full search. Exhaustion is
+    # conclusive only if every reachable input edge fits the work budget.
+    exhaustive = probe and m.choices <= 32
+    restricted = probe and not exhaustive
+    width = min(m.choices, 8) if restricted else m.choices
+    depth = min(m.depth, 4) if restricted else m.depth
     stats.update(states=1, transitions=0)
     while todo:
         state, level = todo.popleft()
         if level == depth:
             break
         for i in range(width):
+            if exhaustive and stats['transitions'] >= 4096:
+                return None  # no witness, still incomplete
             if time.monotonic() >= stop:
                 raise TimeoutError("search deadline")
             nxt = _step(m, state, i)
@@ -111,6 +117,8 @@ def _bfs(m, stop, stats, probe):
                     path.append(index)
                 return path[::-1]
             todo.append((nxt, level + 1))
+    if exhaustive:
+        stats['exhausted'] = True
     return None
 
 
@@ -138,7 +146,7 @@ def check(model, backend='auto', timeout=10.0):
     _validate(model)
     attempts = []
     # A worst-case branching estimate, not a prediction of reachable size.
-    # A probe can expose a bug, but cannot prove safety on the full alphabet.
+    # A partial probe never certifies safety.
     if backend != 'auto':
         engines, reason = (backend,), 'requested'
     elif model.choices ** model.depth > 100_000:
@@ -165,7 +173,7 @@ def check(model, backend='auto', timeout=10.0):
         try:
             if engine in ('bfs', 'probe'):
                 path = _bfs(model, stop, info, engine == 'probe')
-                if engine == 'probe' and path is None:
+                if engine == 'probe' and path is None and not info.get('exhausted'):
                     info['status'] = 'no witness'
                     continue
             else:

@@ -137,7 +137,7 @@ def benchmark(m, expected, native):
             if r['verdict'] != 'unknown':
                 if r['verdict'] != expected:
                     raise ValueError("incorrect verdict")
-                if expected == 'violation':
+                if expected == 'violation' and native is not None:
                     s = m.initial
                     for a in r['inputs']:
                         s = native[s, a]
