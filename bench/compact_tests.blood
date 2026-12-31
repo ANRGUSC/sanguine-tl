@@ -1,0 +1,8 @@
+namespace bench.compact
+
+test "Raft progress failure requires an advancing acknowledgment" {
+    assert !replay(0, 4096, [3,4,4095])
+    assert !replay(1, 4096, [0,1,2,3])
+    assert replay(1, 4096, [0,4])
+    assert !replay(1, 4, [4])
+}
