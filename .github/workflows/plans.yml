@@ -38,3 +38,4 @@ jobs:
           blood build --release --frozen bench.protocol.main -o /tmp/plans
           printf '3 1 2 1 2 0 1 0 1 0' | /tmp/plans plans > /tmp/out
           test "$(wc -l < /tmp/out)" = 96
+          python3 scripts/plan_oracle.py /tmp/plans

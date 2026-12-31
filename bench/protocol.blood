@@ -38,6 +38,28 @@ fn violation(g: sanguine.Graph<u64, u64>, goal: Vec<bool>, w: sanguine.LtlResult
     accepts && pos == start && w.cycle.len() > 0
 }
 
+// Independent query-specific validation after timing and native replay.
+fn refutes(g: sanguine.Graph<u64, u64>, goal: Vec<bool>, w: sanguine.LtlResult, k: u64) -> bool {
+    if k == 4 { return !goal[w.root] }
+    if k == 5 { return violation(g, goal, w, false) }
+    let pos = w.root
+    for e in w.prefix {
+        if k < 3 && !goal[pos] { return true }
+        if e < g.targets.len() {
+            if k == 3 && pos == g.targets[e] { return true }
+            pos = g.targets[e]
+        }
+    }
+    for e in w.cycle {
+        if k < 3 && !goal[pos] { return true }
+        if e < g.targets.len() {
+            if k == 3 && pos == g.targets[e] { return true }
+            pos = g.targets[e]
+        }
+    }
+    false
+}
+
 fn same_rows(g: sanguine.Graph<u64, u64>, m: Table, n: u64) -> bool {
     if !g.complete || g.roots != 1 || g.states.len() != n { return false }
     if g.targets.len() != m.targets.len() { return false }
@@ -104,7 +126,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
                         let r = if plan == 1 { sanguine.ltl_planned(g, false, qs[k]) } else { sanguine.ltl(g, false, qs[k]) }
                         let ns = std.sys.Clock.now() - start
                         if r.verdict is .Violated {
-                            if !sanguine.ltl_replay(spec, g, false, r) { return }
+                            if !sanguine.ltl_replay(spec, g, false, r) || !refutes(g, goal, r, k) { return }
                         } else if r.verdict != sanguine.Verdict.Verified { return }
                         let ok = if r.verdict is .Verified { 1u64 } else { 0u64 }
                         std.sys.Stdio.write_out("$k $rep $plan $ns $ok\n")?
