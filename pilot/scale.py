@@ -80,6 +80,16 @@ def compare(path, tmp, binaries, verify_table, min_states):
                 ag_sha256=hashlib.sha256(labels).hexdigest(),
                 input_sha256=hashlib.sha256(table.read_bytes()).hexdigest())
     print("SCALE", json.dumps(data), flush=True)
+    if 'LAYOUT' in os.environ:
+        with table.open('rb') as source:
+            layout = json.loads(subprocess.check_output([os.environ['LAYOUT']], stdin=source))
+        require(layout.pop('labels').encode() == labels, 'layout oracle mismatch')
+        require(layout['states'] == len(labels) and layout['ag_true'] == data['ag_true'],
+                'layout counts')
+        for key in ('csr','nested'):
+            require(len(layout[key]) == 8, 'missing layout trials')
+        data['layout'] = layout
+        print("LAYOUT", path.stem, json.dumps(layout), flush=True)
     start = time.monotonic()
     data["dispatch"] = verify_table(g, tmp)
     data["dispatch_wall_ms"] = 1000 * (time.monotonic() - start)
@@ -141,6 +151,7 @@ def main():
             require(entry["depth"] == depth and bool(entry["native_path"]) == violation,
                     "unexpected horizon or native result")
             report["results"].append(entry)
+            print("RAW", json.dumps(entry, separators=(',', ':')), flush=True)
             (ROOT / "pilot-scale.json").write_text(json.dumps(report, indent=2) + "\n")
 
         path = tmp / "raft-n3-normal-d9.json"

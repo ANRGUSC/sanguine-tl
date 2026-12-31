@@ -17,6 +17,12 @@ class Graph:
     complete: bool
 
 
+@dataclass(frozen=True)
+class BoundedExport:
+    table: dict
+    scratch: Path
+
+
 def safety():
     return dict(version=bridge.SINGLE, mode='Terminal', initial=[0], limits={},
                 nodes=[dict(op='state', name='safe', left=0, right=0),
@@ -77,6 +83,14 @@ def check(source, request, *, atoms=None, backend='auto', timeout=10.0, worker=N
         raise ValueError('unsupported query or fairness field')
     if set(request) != {'version','initial','mode','limits','nodes','queries'}:
         raise ValueError('unrecognized request field')
+    if type(source) is BoundedExport:
+        # Stream rather than constructing millions of Python action dicts.
+        # Preserve bounded semantics even when the export has no failures.
+        if request != safety() or atoms is not None or backend != 'auto':
+            return unknown('bounded protocol export supports only G safe')
+        report = field.check(worker or os.environ['SANGUINE_WORKER'],
+                             'bounded-export', source.table, source.scratch)
+        return dict(report, scope='bounded', backend='blood', plan='invariant/reach/G')
     if type(source) is Model:
         if q['fair']:
             return unknown('fairness needs a complete graph')
@@ -114,5 +128,4 @@ def check(source, request, *, atoms=None, backend='auto', timeout=10.0, worker=N
 
 def verify_table(g, tmp):
     """Streaming path for bounded exports. Check only invariant/reach/G."""
-    report = field.check(os.environ['SANGUINE_WORKER'], 'bounded-export', g, tmp)
-    return dict(report, scope='bounded', backend='blood', plan='invariant/reach/G')
+    return check(BoundedExport(g, tmp), safety())

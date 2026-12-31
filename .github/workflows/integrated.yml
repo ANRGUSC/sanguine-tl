@@ -35,7 +35,12 @@ jobs:
           blood build --release --frozen wire.main -o "$RUNNER_TEMP/wire"
           echo "SANGUINE_WORKER=$RUNNER_TEMP/wire" >> "$GITHUB_ENV"
           echo "SRTL_ROOT=$PWD/upstream-srtl" >> "$GITHUB_ENV"
-      - run: python3 pilot/scale.py
+      - name: Reverse adjacency control and matched trials
+        run: |
+          rustc --test -O pilot/layout.rs -o "$RUNNER_TEMP/layout-test"
+          "$RUNNER_TEMP/layout-test"
+          rustc -O pilot/layout.rs -o "$RUNNER_TEMP/layout"
+          LAYOUT="$RUNNER_TEMP/layout" python3 pilot/scale.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -93,7 +98,6 @@ jobs:
           python3 scripts/plan_oracle.py "$RUNNER_TEMP/plans"
           python3 pilot/generate.py --check
           python3 -m unittest discover -s pilot -v
-          python3 -m unittest discover -s adapter -v
           python3 -m unittest discover -s scripts
       - name: Rust fairness and optimizer tests
         if: always()
@@ -102,3 +106,25 @@ jobs:
           mkdir -p tests
           cp "$GITHUB_WORKSPACE/pilot/fairness.rs" tests/
           cargo test --release
+      - name: Compare symbolic and explicit projections with Rust transitions
+        run: python3 pilot/projections.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: projections
+          path: pilot-projections.json
+          if-no-files-found: error
+      - uses: actions/checkout@v6
+        with:
+          repository: ANRGUSC/stateright-frontends
+          ref: 75fdab14f9895d386c04e277931cab4b44606fdd
+          path: upstream-fe
+          persist-credentials: false
+      - name: Compare three engines with the same submitted rows
+        run: |
+          cargo build --locked --release --manifest-path upstream-fe/engine/Cargo.toml
+          cargo build --locked --release --manifest-path upstream-fe/engine-upstream/Cargo.toml
+          export SRTL_ENGINE="$PWD/upstream-fe/engine/target/release/stateright-engine"
+          export UPSTREAM_ENGINE="$PWD/upstream-fe/engine-upstream/target/release/stateright-upstream"
+          export FRONTENDS_PYTHON="$PWD/upstream-fe/python"
+          python3 -m unittest discover -s adapter -v

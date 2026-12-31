@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from planner import check, safety, Graph
+from planner import check, safety, Graph, BoundedExport
 from test_generic import two_phase, illegal_commit
 
 
@@ -44,6 +44,8 @@ class Routing(unittest.TestCase):
                 self.assertEqual(check(m, req, backend='z3')['verdict'], 'unknown')
         req['queries'][0]['fair'] = []
         self.assertEqual(check(m, req)['verdict'], 'unknown')
+        self.assertEqual(check(BoundedExport({},None),completion())['verdict'], 'unknown')
+        self.assertEqual(check(BoundedExport({},None),req)['verdict'], 'unknown')
         self.assertEqual(check(Graph([],False),req)['verdict'], 'unknown')
 
     @unittest.skipUnless(os.getenv('SANGUINE_WORKER'), 'native worker')
