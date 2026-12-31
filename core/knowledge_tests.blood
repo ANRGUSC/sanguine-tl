@@ -1,0 +1,54 @@
+namespace sanguine
+
+test "everyone need not have common knowledge and pooled views can distinguish states" {
+    let spec = verify.spec<Routes, u64, u64>(Routes { shortcut: false })
+    let g = explore(spec, Limits {})
+    // Alternating links 0--1, 1--2, 2--3. The only counterexample to
+    // the fact lies two links from the root. Agent 1 is outside the group.
+    let obs: Vec<Vec<u64>> = [[0,0,1,1], [0,0,0,0], [2,3,3,4]]
+    let p = [true,true,false,true]
+    let each = knowledge(g, obs, [2,0], .Everyone, p)
+    assert each.verdict == Verdict.Verified
+    assert each.labels[0] && !each.labels[1] && !each.labels[2] && !each.labels[3]
+    let pooled = knowledge(g, obs, [0,2], .Distributed, p)
+    assert pooled.verdict == Verdict.Verified
+    assert pooled.labels[0] && pooled.labels[1] && !pooled.labels[2] && pooled.labels[3]
+    let common = knowledge(g, obs, [2,0], .Common, p)
+    assert common.verdict == Verdict.Violated && common.state == 0
+    for i in 0u64..4u64 { assert !common.labels[i] }
+    let nested = knowledge(g, obs, [0], .Individual, each.labels)
+    assert nested.verdict == Verdict.Violated
+}
+
+test "knowledge inside and outside a temporal operator on the same snapshot" {
+    let spec = verify.spec<Routes, u64, u64>(Routes { shortcut: false })
+    let g = explore(spec, Limits {})
+    let obs: Vec<Vec<u64>> = [[0,0,0,1]]
+    let arrived = [false,false,false,true]
+    let k = knowledge(g, obs, [0], .Individual, arrived)
+    assert k.verdict == Verdict.Violated && k.labels[3]
+    let terminal = ctl(g, false, [k.labels.clone()], [.Atom(0), .AF(0)])
+    assert terminal.verdict == Verdict.Verified
+    let stutter = ctl(g, true, [k.labels.clone()], [.Atom(0), .AF(0)])
+    assert stutter.verdict == Verdict.Violated
+    assert knowledge(g, obs, [0], .Individual, terminal.labels).verdict == Verdict.Verified
+    assert knowledge(g, obs, [0], .Individual, stutter.labels).verdict == Verdict.Violated
+}
+
+test "knowledge checks all initial states and rejects malformed inputs and partial snapshots" {
+    let spec = verify.spec<CtlTiny, u64, u64>(CtlTiny { mask: 0 })
+    let g = explore(spec, Limits {})
+    let obs: Vec<Vec<u64>> = [[7,8,8], [7,7,7]]
+    let p = [true,true,false]
+    let k = knowledge(g, obs, [0], .Individual, p)
+    assert k.verdict == Verdict.Violated && k.state == 1
+    assert knowledge(g, obs, [], .Everyone, p).verdict == Verdict.Inconclusive
+    assert knowledge(g, obs, [0,0], .Common, p).verdict == Verdict.Inconclusive
+    assert knowledge(g, obs, [0,1], .Individual, p).verdict == Verdict.Inconclusive
+    assert knowledge(g, obs, [2], .Distributed, p).verdict == Verdict.Inconclusive
+    assert knowledge(g, obs, [0], .Common, []).verdict == Verdict.Inconclusive
+    assert knowledge(g, [[1,2,3],[1]], [0], .Individual, p).verdict == Verdict.Inconclusive
+    let limited = explore(spec, Limits { states: 1 })
+    let partial = knowledge(limited, [[1]], [0], .Individual, [true])
+    assert partial.verdict == Verdict.Inconclusive && partial.labels.len() == 0
+}

@@ -1,0 +1,116 @@
+namespace sanguine
+
+/// Everyone uses the union of individual relations, Distributed their
+/// intersection, Common the transitive closure of the union.
+@derive(Copy, Eq)
+pub enum Knowledge { Individual, Everyone, Distributed, Common }
+
+@derive(Copy, Eq, Hash)
+priv struct ViewKey { prior: u64, observation: u64 }
+
+priv fn view_root(mut parent: buf<u64>, start: u64) -> u64 {
+    let i = start
+    while parent.get(i) != i {
+        let grand = parent.get(parent.get(i))
+        parent.set(i, grand)
+        i = grand
+    }
+    i
+}
+
+// Link each class as a star instead of enumerating its clique. Unions
+// across agents generate exactly the common-knowledge components.
+priv fn view_components(observations: Vec<Vec<u64>>, group: Vec<u64>, mut parent: buf<u64>) {
+    let n = observations[group[0]].len()
+    let size = std.buf.filled<u64>(n, 1)
+    for i in 0..n { parent.set(i, i) }
+    for k in 0..group.len() {
+        let first = std.Map.new<u64, u64>()
+        for i in 0..n {
+            let key = observations[group[k]][i]
+            if first.get_cloned(key) is Option.Some(j) {
+                let x = view_root(mut parent, i)
+                let y = view_root(mut parent, j)
+                if x == y { continue }
+                let total = size.get(x) + size.get(y)
+                if size.get(x) < size.get(y) {
+                    parent.set(x, y)
+                    size.set(y, total)
+                } else {
+                    parent.set(y, x)
+                    size.set(x, total)
+                }
+            } else {
+                first.insert(key, i)
+            }
+        }
+    }
+    for i in 0..n {
+        let root = view_root(mut parent, i)
+        parent.set(i, root)
+    }
+}
+
+priv fn view_check(classes: buf<u64>, fact: Vec<bool>, mut good: buf<bool>) {
+    let bad = std.buf.filled<bool>(fact.len(), false)
+    for i in 0..fact.len() {
+        if !fact[i] { bad.set(classes.get(i), true) }
+    }
+    for i in 0..fact.len() {
+        if bad.get(classes.get(i)) { good.set(i, false) }
+    }
+}
+
+/// Each agent supplies one exact local observation ID per reachable BFS state.
+/// IDs are compared within an agent only. Histories are not inferred. Group
+/// indices must be distinct and nonempty, with just one for Individual.
+/// Feed decisive labels back into knowledge, ctl, ctl_star or ltl as atoms.
+pub fn knowledge<S, A>(g: Graph<S, A>, observations: Vec<Vec<u64>>, group: Vec<u64>,
+                       kind: Knowledge, fact: Vec<bool>) -> CtlResult {
+    let n = g.states.len()
+    if !g.complete || g.roots == 0 || g.roots > n || fact.len() != n || group.len() == 0
+       || (kind == Knowledge.Individual && group.len() != 1) {
+        return CtlResult { verdict: .Inconclusive, labels: [] }
+    }
+    for j in 0..observations.len() {
+        if observations[j].len() != n { return CtlResult { verdict: .Inconclusive, labels: [] } }
+    }
+    let seen = std.buf.filled<bool>(observations.len(), false)
+    for j in 0..group.len() {
+        if group[j] >= observations.len() || seen.get(group[j]) {
+            return CtlResult { verdict: .Inconclusive, labels: [] }
+        }
+        seen.set(group[j], true)
+    }
+    let good = std.buf.filled<bool>(n, true)
+    let classes = std.buf.filled<u64>(n, 0)
+    if kind == Knowledge.Common {
+        view_components(observations, group, mut classes)
+    } else {
+        for k in 0..group.len() {
+            // Refine by (previous class, next observation) for exact pooled
+            // views. For Everyone, test each partition separately.
+            let ids = std.Map.new<ViewKey, u64>()
+            for i in 0..n {
+                let prior = if kind == Knowledge.Distributed { classes.get(i) } else { 0u64 }
+                let key = ViewKey { prior, observation: observations[group[k]][i] }
+                if ids.get_cloned(key) is Option.Some(id) {
+                    classes.set(i, id)
+                } else {
+                    ids.insert(key, i)
+                    classes.set(i, i)
+                }
+            }
+            if kind == Knowledge.Everyone && k + 1 < group.len() {
+                view_check(classes, fact, mut good)
+            }
+        }
+    }
+    view_check(classes, fact, mut good)
+    let labels: Vec<bool> = []
+    for i in 0..n { labels.push(good.get(i)) }
+    for i in 0..g.roots {
+        if !labels[i] { return CtlResult { verdict: .Violated, state: i, labels } }
+    }
+    CtlResult { verdict: .Verified, labels }
+}
