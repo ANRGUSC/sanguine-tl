@@ -60,7 +60,6 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
             }
             m.offsets.push(m.targets.len())
         }
-        if i != fields.len() { return }
         let spec = verify.spec<Table, u64, u64>(move m)
         let g = sanguine.explore(spec, sanguine.Limits {})
         if !g.complete || g.roots != 1 || g.states.len() != n { return }
@@ -73,6 +72,50 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
         }
         let atoms: Vec<Vec<bool>> = [goal.clone()]
         let formula: Vec<sanguine.CtlNode> = [.Atom(0), .EF(0), .AG(1)]
+        // Optional suffix: agent count, then state-major observation IDs.
+        if i < fields.len() {
+            let agents = std.num.parse_u64(fields[i])?
+            if agents > 32 || fields.len() - i - 1 != agents * n { return }
+            let views: Vec<Vec<u64>> = []
+            let group: Vec<u64> = []
+            for a in 0u64..agents {
+                let row: Vec<u64> = []
+                for s in 0u64..n { row.push(std.num.parse_u64(fields[i+1+s*agents+a])?) }
+                views.push(move row)
+                group.push(a)
+            }
+            if agents > 0 {
+                for kind in [sanguine.Knowledge.Individual, sanguine.Knowledge.Everyone,
+                             sanguine.Knowledge.Distributed, sanguine.Knowledge.Common] {
+                    let selected = if kind == sanguine.Knowledge.Individual { [0u64] } else { group.clone() }
+                    let r = sanguine.knowledge(g, views, selected, kind, goal)
+                    if r.labels.len() != n { return }
+                    for bit in r.labels {
+                        if bit { std.sys.Stdio.write_out("1")? } else { std.sys.Stdio.write_out("0")? }
+                    }
+                    std.sys.Stdio.write_out("\n")?
+                }
+            }
+            for rep in 0u64..4u64 {
+                let t0 = std.sys.Clock.now()
+                let reference = sanguine.ctl(g, false, atoms, formula)
+                let t1 = std.sys.Clock.now()
+                let sym = sanguine.symbolic_ctl(g, false, atoms, formula, 2000000)
+                let t2 = std.sys.Clock.now()
+                if sym.labels.len() != n || reference.labels.len() != n || sym.verdict != reference.verdict { return }
+                for s in 0u64..n {
+                    if sym.labels[s] != reference.labels[s] { return }
+                    if rep == 0 {
+                        if sym.labels[s] { std.sys.Stdio.write_out("1")? } else { std.sys.Stdio.write_out("0")? }
+                    }
+                }
+                if rep == 0 { std.sys.Stdio.write_out("\n")? }
+                let ex = t1 - t0
+                let dd = t2 - t1
+                std.sys.Stdio.write_out("$ex $dd\n")?
+            }
+            return
+        }
         let q = sanguine.LtlQuery {
             atoms: [goal.clone()], formula: [.Atom(0), .F(0)], max_trials: 0,
         }

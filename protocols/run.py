@@ -41,9 +41,17 @@ def build():
     for source, dest, driver in [
         ("2pc", "twopc", """
 pub fn fixture(count: usize) {
+    let views = std::cell::RefCell::new(Vec::<u8>::new());
     super::export(TwoPhaseSys { rms: 0..count }, None, |state| {
+        views.borrow_mut().extend(state.rm_state.iter().map(|s| match s {
+            RmState::Working => 0u8, RmState::Prepared => 1,
+            RmState::Committed => 2, RmState::Aborted => 3,
+        }));
         state.rm_state.iter().all(|s| matches!(s, RmState::Aborted | RmState::Committed))
-    })
+    });
+    if let Some(path) = std::env::args().nth(3) {
+        std::fs::write(path, views.into_inner()).unwrap();
+    }
 }
 """),
         ("raft", "raft", """

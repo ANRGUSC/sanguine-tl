@@ -6,7 +6,7 @@ test "everyone need not have common knowledge and pooled views can distinguish s
     // Alternating links 0--1, 1--2, 2--3. The only counterexample to
     // the fact lies two links from the root. Agent 1 is outside the group.
     let obs: Vec<Vec<u64>> = [[0,0,1,1], [0,0,0,0], [2,3,3,4]]
-    let p = [true,true,false,true]
+    let p: Vec<bool> = [true,true,false,true]
     let each = knowledge(g, obs, [2,0], .Everyone, p)
     assert each.verdict == Verdict.Verified
     assert each.labels[0] && !each.labels[1] && !each.labels[2] && !each.labels[3]
@@ -24,7 +24,7 @@ test "knowledge inside and outside a temporal operator on the same snapshot" {
     let spec = verify.spec<Routes, u64, u64>(Routes { shortcut: false })
     let g = explore(spec, Limits {})
     let obs: Vec<Vec<u64>> = [[0,0,0,1]]
-    let arrived = [false,false,false,true]
+    let arrived: Vec<bool> = [false,false,false,true]
     let k = knowledge(g, obs, [0], .Individual, arrived)
     assert k.verdict == Verdict.Violated && k.labels[3]
     let terminal = ctl(g, false, [k.labels.clone()], [.Atom(0), .AF(0)])
@@ -39,7 +39,7 @@ test "knowledge checks all initial states and rejects malformed inputs and parti
     let spec = verify.spec<CtlTiny, u64, u64>(CtlTiny { mask: 0 })
     let g = explore(spec, Limits {})
     let obs: Vec<Vec<u64>> = [[7,8,8], [7,7,7]]
-    let p = [true,true,false]
+    let p: Vec<bool> = [true,true,false]
     let k = knowledge(g, obs, [0], .Individual, p)
     assert k.verdict == Verdict.Violated && k.state == 1
     assert knowledge(g, obs, [], .Everyone, p).verdict == Verdict.Inconclusive

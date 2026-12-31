@@ -59,3 +59,10 @@ jobs:
           export UPSTREAM_ENGINE="$PWD/upstream-fe/engine-upstream/target/release/stateright-upstream"
           export FRONTENDS_PYTHON="$PWD/upstream-fe/python"
           python3 -m unittest discover -s adapter -v
+      - name: Validate knowledge and symbolic CTL on 2PC and Raft
+        run: python3 protocols/reuse.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reuse-measurements
+          path: protocols/target/reuse.json
+          if-no-files-found: error
