@@ -73,6 +73,22 @@ class Bridge(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.fetch(0, 2)
 
+    def test_zero_product_budget(self):
+        for key in ("product_nodes", "product_edges"):
+            req = request()
+            req["limits"][key] = 0
+            req["queries"] = req["queries"][3:]
+            c = bridge.Client(req, stream(*ROWS), io.BytesIO())
+            self.assertIsNone(c.explore())
+            with patch("bridge.subprocess.check_output") as child:
+                self.assertEqual(bridge.run_worker(c, "unused"), [bridge.unknown("Product")]*3)
+                child.assert_not_called()
+                req["queries"].insert(1, query("invariant", 0))
+                child.return_value = "0 0 0 0"
+                results = bridge.run_worker(c, "unused")
+                self.assertEqual([r["verdict"] for r in results],
+                                 ["Inconclusive", bridge.VERDICTS[0], "Inconclusive", "Inconclusive"])
+
     def test_limits(self):
         for key, bound in (("states", 1), ("edges", 2), ("depth", 0)):
             req = request()

@@ -170,10 +170,12 @@ class Client:
         self.stats = dict(states=len(depths), depth=depths[-1], edges=edges)
         return None
 
-    def numbers(self):
+    def numbers(self, queries=None):
         req = self.req
+        if queries is None:
+            queries = req["queries"]
         yield from (int(req["mode"] == "Tlc"), self.roots, len(self.rows), len(req["nodes"]),
-                    len(req["queries"]), req["limits"].get("product_nodes") or 0,
+                    len(queries), req["limits"].get("product_nodes") or 0,
                     req["limits"].get("product_edges") or 0)
         for row in self.rows:
             yield len(row["truth"])
@@ -185,7 +187,7 @@ class Client:
                 yield from a["truth"]
         for n in req["nodes"]:
             yield from (OPS.index(n["op"]), n["left"], n["right"])
-        for q in req["queries"]:
+        for q in queries:
             yield from (KINDS.index(q["kind"]), q["root"], len(q["fair"]))
             for a in q["fair"]:
                 yield from (a["id"], int(a["strong"]))
@@ -220,9 +222,6 @@ class Client:
         kind = query["kind"]
         verdict = VERDICTS[status]
         require(status == 4 or ((kind == "reach") == (status in (2, 3))), "wrong verdict kind")
-        if kind in ("ltl", "ctlstar") and any(self.req["limits"].get(k) == 0
-                                              for k in ("product_nodes", "product_edges")):
-            return unknown("Product")
         if status == 4:
             return unknown("Blood worker inconclusive (budget or unsupported query)")
         result = dict(verdict=verdict)
@@ -322,14 +321,23 @@ def unknown(reason):
 
 
 def run_worker(client, worker):
+    # Blood uses zero for unlimited. Never send a zero-budget product to it.
+    queries = client.req["queries"]
+    zero = any(client.req["limits"].get(k) == 0 for k in ("product_nodes", "product_edges"))
+    pending = [(i, q) for i, q in enumerate(queries)
+               if not (zero and q["kind"] in ("ltl", "ctlstar"))]
+    results = [unknown("Product") for _ in queries]
+    if not pending:
+        return results
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "queries.txt")
         with open(path, "w", encoding="ascii") as stream:
-            stream.writelines(f"{x}\n" for x in client.numbers())
+            stream.writelines(f"{x}\n" for x in client.numbers([q for _, q in pending]))
         lines = subprocess.check_output([worker, path], text=True).splitlines()
-    queries = client.req["queries"]
-    require(len(lines) == len(queries), "wrong worker result count")
-    return [client.decode(q, line) for q, line in zip(queries, lines)]
+    require(len(lines) == len(pending), "wrong worker result count")
+    for (i, q), line in zip(pending, lines):
+        results[i] = client.decode(q, line)
+    return results
 
 
 def reference(client, exe, backend):
