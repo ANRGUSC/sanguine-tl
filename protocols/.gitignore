@@ -1,0 +1,6 @@
+/srtl/
+/target/
+/src/twopc.rs
+/src/raft.rs
+/Cargo.lock
+/results.json

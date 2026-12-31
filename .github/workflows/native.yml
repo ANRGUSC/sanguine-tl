@@ -1,7 +1,7 @@
-name: Native verification
+name: Protocol timings
 on:
   push:
-    branches: [multi-agent, staging]
+    branches: [temporal-bench]
 permissions:
   contents: read
 jobs:
@@ -31,14 +31,10 @@ jobs:
         run: |
           blood pkg fetch
           blood check --frozen
-      - name: Native tests
-        run: BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native --show-output
-      - name: Validate benchmark driver and measure matched trees
-        run: |
-          python3 -m unittest discover -s scripts
-          python3 scripts/benchmark.py --repeat 3
+      - run: python3 protocols/run.py
       - uses: actions/upload-artifact@v4
         with:
-          name: tree-measurements
-          path: measurements.json
-          if-no-files-found: error
+          name: protocol-results
+          path: |
+            protocols/results.json
+            protocols/Cargo.lock

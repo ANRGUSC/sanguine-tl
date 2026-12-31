@@ -1,0 +1,110 @@
+namespace bench.protocol
+
+struct Table {
+    offsets: Vec<u64> = [0u64],
+    targets: Vec<u64> = [],
+}
+
+impl verify.Model<u64, u64> for Table {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(m: Self, s: u64, mut out: Vec<u64>) {
+        for e in m.offsets[s]..m.offsets[s+1] { out.push(e - m.offsets[s]) }
+    }
+    fn step(m: Self, s: u64, a: u64) -> Option<u64> {
+        .Some(m.targets[m.offsets[s]+a])
+    }
+}
+
+// Recheck the concrete violation of F goal and the recurrent weak class.
+fn violation(g: sanguine.Graph<u64, u64>, goal: Vec<bool>, w: sanguine.LtlResult,
+             weak: bool) -> bool {
+    let pos = w.root
+    let sentinel = g.targets.len()
+    for e in w.prefix {
+        if goal[pos] { return false }
+        if e < sentinel { pos = g.targets[e] }
+    }
+    let start = pos
+    let accepts = !weak
+    for e in w.cycle {
+        if goal[pos] { return false }
+        let enabled = false
+        for j in g.offsets[pos]..g.offsets[pos+1] {
+            if g.targets[j] != pos { enabled = true }
+        }
+        if !enabled || (e < sentinel && g.targets[e] != pos) { accepts = true }
+        if e < sentinel { pos = g.targets[e] }
+    }
+    accepts && pos == start && w.cycle.len() > 0
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let input = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut input)? > 0 {}
+        let fields = input.to_str()?.split(" ")
+        let n = std.num.parse_u64(fields[0])?
+        let m = Table {}
+        let goal: Vec<bool> = []
+        let changes: Vec<bool> = []
+        let i = 1u64
+        for s in 0u64..n {
+            goal.push(fields[i] == "1")
+            let width = std.num.parse_u64(fields[i+1])?
+            i = i + 2
+            for j in 0u64..width {
+                let t = std.num.parse_u64(fields[i])?
+                i = i + 1
+                m.targets.push(t)
+                changes.push(s != t)
+            }
+            m.offsets.push(m.targets.len())
+        }
+        if i != fields.len() { return }
+        let spec = verify.spec<Table, u64, u64>(move m)
+        let g = sanguine.explore(spec, sanguine.Limits {})
+        if !g.complete || g.roots != 1 || g.states.len() != n { return }
+        if g.targets.len() != spec.model.targets.len() { return }
+        for s in 0u64..n {
+            if g.states[s] != s || g.offsets[s+1] != spec.model.offsets[s+1] { return }
+            for e in g.offsets[s]..g.offsets[s+1] {
+                if g.targets[e] != spec.model.targets[e] || g.actions[e] != e-g.offsets[s] { return }
+            }
+        }
+        let atoms: Vec<Vec<bool>> = [goal.clone()]
+        let formula: Vec<sanguine.CtlNode> = [.Atom(0), .EF(0), .AG(1)]
+        let q = sanguine.LtlQuery {
+            atoms: [goal.clone()], formula: [.Atom(0), .F(0)], max_trials: 0,
+        }
+        let wf = sanguine.LtlQuery {
+            atoms: [goal.clone()], formula: [.Atom(0), .F(0)], max_trials: 0,
+            weak: [move changes],
+        }
+        for rep in 0u64..8u64 {
+            let before = std.sys.Clock.now()
+            let c = sanguine.ctl(g, false, atoms, formula)
+            let elapsed = std.sys.Clock.now() - before
+            if c.labels.len() != n { return }
+            if rep == 0 {
+                std.sys.Stdio.write_out("labels ")?
+                for bit in c.labels {
+                    if bit { std.sys.Stdio.write_out("1")? } else { std.sys.Stdio.write_out("0")? }
+                }
+                std.sys.Stdio.write_out("\n")?
+            }
+            let ok = if c.labels[0] { 1u64 } else { 0u64 }
+            std.sys.Stdio.write_out("ctl $rep $elapsed $ok\n")?
+            for weak in [false, true] {
+                let start = std.sys.Clock.now()
+                let r = if weak { sanguine.ltl(g, false, wf) } else { sanguine.ltl(g, false, q) }
+                let ns = std.sys.Clock.now() - start
+                let name = if weak { "weak" } else { "plain" }
+                let truth = if r.verdict is .Verified { 1u64 } else { 0u64 }
+                if truth == 0 {
+                    if !sanguine.ltl_replay(spec, g, false, r) || !violation(g, goal, r, weak) { return }
+                }
+                std.sys.Stdio.write_out("$name $rep $ns $truth\n")?
+            }
+        }
+    }
+}
