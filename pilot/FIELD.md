@@ -39,3 +39,11 @@ wall time per model, both in milliseconds. Worker time includes process startup,
 file parsing, graph traversal, three checks and reply serialization. It excludes
 native model execution, Python conversion and independent witness checking.
 The two times cover different operations and cannot establish a speedup.
+
+The unmodified example also fails at depth eight. The first exploratory run
+stopped at the unexpected result. The regression now checks both sides of
+the boundary at depths seven and eight. In the sampled trace, node 1 votes
+for node 0, crashes and recovers, then votes for node 2 in the same term.
+The model uses unit storage and starts without a remembered vote. This
+is a property of the example's recovery model. It does not establish a
+failure of Raft with durable term and vote storage.

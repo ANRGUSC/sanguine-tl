@@ -119,13 +119,15 @@ def main():
                         "-o", worker], cwd=ROOT, check=True)
         subprocess.run(["cargo", "build", "--release", "--locked"], cwd=raft,
                        env=env, check=True)
-        for mode, depth in [("fault", 3), ("normal", 8)]:
+        for mode, depth in [("fault", 3), ("normal", 7), ("normal", 8)]:
             path = tmp / f"raft-n3-{mode}-d{depth}.json"
             subprocess.run([raft / "target/release/srtl-raft-export", "3", str(depth),
                             mode, "500000", path], check=True, env=env)
             g = json.loads(path.read_text())
-            require(g["depth"] == depth and bool(g["native"]) == (mode == "fault"),
+            require(g["depth"] == depth and bool(g["native"]) == (mode == "fault" or depth == 8),
                     "unexpected election result")
+            if mode == "normal" and depth == 8:
+                require(len(g["native"]) == 9 and sum(g["bad"]) == 12, "depth-8 regression")
             results.append(check(worker, path.stem, g, tmp))
             del g
         subprocess.run([sys.executable, consensus / "malachite/exports.py", tmp],
