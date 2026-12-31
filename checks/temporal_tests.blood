@@ -1,0 +1,47 @@
+namespace checks
+
+// These equivalences hold for universal paths without fairness. Compare
+// decisions from two separate algorithms and re-execute every LTL lasso.
+fn agree(spec: verify.Spec<Relation, u64, u64, verify.Exact<Relation, u64>>,
+         g: sanguine.Graph<u64, u64>, tlc: bool, p: Vec<bool>, q: Vec<bool>,
+         move linear: Vec<sanguine.LtlNode>, move branching: Vec<sanguine.CtlNode>) -> bool {
+    let c = sanguine.ctl(g, tlc, [p.clone(), q.clone()], branching)
+    let l = sanguine.ltl(g, tlc, sanguine.LtlQuery { atoms: [p.clone(), q.clone()], formula: move linear })
+    if c.verdict != l.verdict { return false }
+    if l.verdict == sanguine.Verdict.Verified { return true }
+    l.verdict == sanguine.Verdict.Violated && sanguine.ltl_replay(spec, g, tlc, l)
+}
+
+test "universal CTL and LTL equivalences with concrete cycle replay" {
+    for mask in 0u64..512u64 {
+        let spec = verify.spec<Relation, u64, u64>(Relation { mask })
+        let g = sanguine.explore(spec, sanguine.Limits {})
+        for tlc in [false, true] {
+            for goal in 0u64..8u64 {
+                let p: Vec<bool> = []
+                let q: Vec<bool> = []
+                for i in 0u64..g.states.len() {
+                    let s = g.states[i]
+                    p.push(s != 1)
+                    q.push((goal & (1u64 << s)) != 0)
+                }
+                assert agree(spec,g,tlc,p,q,[.Atom(1),.X(0)],[.Atom(1),.AX(0)])
+                assert agree(spec,g,tlc,p,q,[.Atom(1),.F(0)],[.Atom(1),.AF(0)])
+                assert agree(spec,g,tlc,p,q,[.Atom(1),.G(0)],[.Atom(1),.AG(0)])
+                assert agree(spec,g,tlc,p,q,[.Atom(1),.F(0),.G(1)],[.Atom(1),.AF(0),.AG(1)])
+                assert agree(spec,g,tlc,p,q,
+                    [.Atom(0),.Atom(1),.U { left: 0, right: 1 }],
+                    [.Atom(0),.Atom(1),.AU { left: 0, right: 1 }])
+                // A(p R q) = !E(!p U !q)
+                assert agree(spec,g,tlc,p,q,
+                    [.Atom(0),.Atom(1),.R { left: 0, right: 1 }],
+                    [.Atom(0),.Atom(1),.Not(0),.Not(1),.EU { left: 2, right: 3 },.Not(4)])
+                // A(p W q) = !E(!q U (!p && !q))
+                assert agree(spec,g,tlc,p,q,
+                    [.Atom(0),.Atom(1),.W { left: 0, right: 1 }],
+                    [.Atom(0),.Atom(1),.Not(0),.Not(1),.And { left: 2, right: 3 },
+                     .EU { left: 3, right: 4 },.Not(5)])
+            }
+        }
+    }
+}
