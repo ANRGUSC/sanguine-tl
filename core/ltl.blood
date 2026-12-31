@@ -4,8 +4,8 @@ namespace sanguine
 /// Atom and Step index rows in atoms and steps respectively.
 @derive(Copy)
 pub enum LtlNode {
-    Top, Bottom, Atom(u64), Step(u64), Not(u64), And(u64, u64), Or(u64, u64),
-    X(u64), F(u64), G(u64), U(u64, u64), R(u64, u64), W(u64, u64),
+    Top, Bottom, Atom(u64), Step(u64), Not(u64), And { left: u64, right: u64 }, Or { left: u64, right: u64 },
+    X(u64), F(u64), G(u64), U { left: u64, right: u64 }, R { left: u64, right: u64 }, W { left: u64, right: u64 },
 }
 
 /// State predicates are evaluated at the source. Step predicates and each
@@ -50,14 +50,14 @@ priv fn ltl_valid(q: LtlQuery, n: u64, m: u64) -> bool {
             .Atom(a) => a < q.atoms.len(),
             .Step(a) => a < q.steps.len(),
             .Not(a) => a < i,
-            .And(a, b) => a < i && b < i,
-            .Or(a, b) => a < i && b < i,
+            .And { left, right } => left < i && right < i,
+            .Or { left, right } => left < i && right < i,
             .X(a) => a < i,
             .F(a) => a < i,
             .G(a) => a < i,
-            .U(a, b) => a < i && b < i,
-            .R(a, b) => a < i && b < i,
-            .W(a, b) => a < i && b < i,
+            .U { left, right } => left < i && right < i,
+            .R { left, right } => left < i && right < i,
+            .W { left, right } => left < i && right < i,
             .Top => true,
             .Bottom => true,
         }
@@ -144,9 +144,9 @@ priv fn ltl_layout(nodes: Vec<LtlNode>) -> LtlLayout {
             .X(a) => a,
             .F(_) => i,
             .G(_) => i,
-            .U(_, _) => i,
-            .W(_, _) => i,
-            .R(_, _) => i,
+            .U { .. } => i,
+            .W { .. } => i,
+            .R { .. } => i,
             _ => nodes.len(),
         }
         if id == i { layout.justice.push(i) }
@@ -177,14 +177,14 @@ priv fn ltl_eval(q: LtlQuery, layout: LtlLayout, state: u64, edge: u64,
             .Atom(r) => q.atoms[r][state],
             .Step(r) => real && q.steps[r][edge],
             .Not(a) => !values[a],
-            .And(a, b) => values[a] && values[b],
-            .Or(a, b) => values[a] || values[b],
+            .And { left, right } => values[left] && values[right],
+            .Or { left, right } => values[left] || values[right],
             .X(a) => (layout.bits[a] & guess) != 0,
             .F(a) => values[a] || later,
             .G(a) => values[a] && later,
-            .U(a, b) => values[b] || (values[a] && later),
-            .R(a, b) => values[b] && (values[a] || later),
-            .W(a, b) => values[b] || (values[a] && later),
+            .U { left, right } => values[right] || (values[left] && later),
+            .R { left, right } => values[right] && (values[left] || later),
+            .W { left, right } => values[right] || (values[left] && later),
         }
         values.push(truth)
         if truth { current = current | layout.bits[i] }
@@ -200,10 +200,10 @@ priv fn ltl_justice(q: LtlQuery, layout: LtlLayout, values: Vec<bool>) -> u64 {
         let i = layout.justice[k]
         let accept = match q.formula[i] {
             .F(a) => !values[i] || values[a],
-            .U(_, b) => !values[i] || values[b],
+            .U { right, .. } => !values[i] || values[right],
             .G(a) => values[i] || !values[a],
-            .R(_, b) => values[i] || !values[b],
-            .W(a, _) => values[i] || !values[a],
+            .R { right, .. } => values[i] || !values[right],
+            .W { left, .. } => values[i] || !values[left],
             _ => false,
         }
         if accept { hit = hit | layout.bits[i] }
@@ -306,4 +306,58 @@ pub fn ltl<S, A>(g: Graph<S, A>, tlc: bool, q: LtlQuery) -> LtlResult {
         prefix: ltl_project(base, via, w.prefix),
         cycle: ltl_project(base, via, w.cycle),
     }
+}
+
+// Replay the enabled-edge ordinal in model order. A synthetic Terminal
+// step also requires that the state still has no enabled transition.
+priv fn ltl_walk<M: verify.Model<S, A>, S: std.Eq, A: std.Eq>(
+    spec: verify.Spec<M, S, A, verify.Exact<M, S>>, g: Graph<S, A>, tlc: bool,
+    start: u64, edges: Vec<u64>,
+) -> u64 {
+    let bad = g.states.len()
+    let pos = start
+    let acts: Vec<A> = []
+    for i in 0u64..edges.len() {
+        let e = edges[i]
+        let silent = e == g.targets.len()
+        if silent && tlc { continue }
+        if silent {
+            if g.offsets[pos] != g.offsets[pos + 1] { return bad }
+        } else if e < g.offsets[pos] || e >= g.offsets[pos + 1] { return bad }
+        acts.clear()
+        verify.Model.actions(spec.model, g.states[pos], mut acts)
+        let ordinal = g.offsets[pos]
+        let seen = false
+        for j in 0u64..acts.len() {
+            if verify.Model.step(spec.model, g.states[pos], acts[j]) is Option.Some(next_state) {
+                if silent { return bad }
+                if ordinal == e {
+                    if !std.Eq.eq(acts[j], g.actions[e]) || !std.Eq.eq(next_state, g.states[g.targets[e]]) {
+                        return bad
+                    }
+                    seen = true
+                    break
+                }
+                ordinal = ordinal + 1
+            }
+        }
+        if !silent {
+            if !seen { return bad }
+            pos = g.targets[e]
+        }
+    }
+    pos
+}
+
+/// Check a concrete execution, including nonempty cycle closure. As with
+/// replay(), a changed proposition or fairness condition needs a fresh check.
+pub fn ltl_replay<M: verify.Model<S, A>, S: std.Eq, A: std.Eq>(
+    spec: verify.Spec<M, S, A, verify.Exact<M, S>>, g: Graph<S, A>, tlc: bool, w: LtlResult,
+) -> bool {
+    if !g.complete || w.verdict != Verdict.Violated || w.root >= g.roots || w.cycle.len() == 0 {
+        return false
+    }
+    if !replay(spec, g, w.root) { return false }
+    let start = ltl_walk(spec, g, tlc, w.root, w.prefix)
+    start < g.states.len() && ltl_walk(spec, g, tlc, start, w.cycle) == start
 }
