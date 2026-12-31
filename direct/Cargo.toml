@@ -1,0 +1,7 @@
+[package]
+name = "direct"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+stateright = { git = "https://github.com/ANRGUSC/stateright-tl", rev = "5b822db061c6e71be3a18e3ead3182fae04a688b", features = ["temporal"] }

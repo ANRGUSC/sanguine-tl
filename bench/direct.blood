@@ -1,0 +1,59 @@
+namespace bench.direct
+
+@derive(Copy)
+struct Network { n: u64, ring: bool }
+
+impl verify.Model<u64, u64> for Network {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(m: Self, s: u64, mut out: Vec<u64>) {
+        if m.ring || 2u64*s+1 < m.n { out.push(1) } else { out.push(0) }
+        if m.ring || 2u64*s+2 < m.n { out.push(2) }
+    }
+    fn step(m: Self, s: u64, a: u64) -> Option<u64> {
+        if m.ring { return .Some((s+a)%m.n) }
+        if a == 0 { return .Some(s) }
+        .Some(2u64*s+a)
+    }
+    fn check(m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if s >= m.n { broken.push(verify.FailureId.invariant("range", .Custom("outside"))) }
+    }
+}
+
+fn run(n: u64, ring: bool) -> bool {
+    let spec = verify.spec<Network, u64, u64>(Network { n, ring })
+    let g = sanguine.explore(spec, sanguine.Limits {})
+    if !g.complete || g.roots != 1 || g.states.len() != n { return false }
+    let depth = 0u64
+    let k = n
+    while k > 1 { depth = depth + 1
+                  k = k / 2 }
+    if ring { depth = n/2 }
+    if g.depth != depth { return false }
+    for i in 0u64..n {
+        let leaf = !ring && i >= n/2
+        let width = if ring || 2u64*i+2 < n { 2u64 } else { 1u64 }
+        if g.states[i] != i || g.offsets[i+1]-g.offsets[i] != width { return false }
+        for j in 0u64..width {
+            let a = if leaf { 0u64 } else { j+1 }
+            let t = if ring { (i+a)%n } else if leaf { i } else { 2u64*i+a }
+            let e = g.offsets[i]+j
+            if g.actions[e] != a || g.targets[e] != t { return false }
+        }
+    }
+    if !(sanguine.invariant(spec, g).verdict is .Verified) { return false }
+    if !(sanguine.reach(g, n).verdict is .Unreachable) { return false }
+    let hit = sanguine.reach(g, n-1)
+    if !(hit.verdict is .Witness) || hit.state != n-1 { return false }
+    sanguine.path(g, hit.state).len() == depth+1 && sanguine.replay(spec, g, hit.state)
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let n = std.num.parse_u64(args.get_cloned(0) ?? "0")?
+        let mode = args.get_cloned(1) ?? ""
+        if n > 0 && run(n, mode == "ring") {
+            std.sys.Stdio.write_out("ok $mode $n\n")?
+        }
+    }
+}

@@ -1,7 +1,7 @@
-name: Native verification
+name: SRTL baseline
 on:
   push:
-    branches: [multi-agent, staging]
+    branches: [compare-srtl]
 permissions:
   contents: read
 jobs:
@@ -31,14 +31,15 @@ jobs:
         run: |
           blood pkg fetch
           blood check --frozen
-      - name: Native tests
-        run: BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native --show-output
-      - name: Validate benchmark driver and measure matched trees
+      - name: Build both release drivers
         run: |
-          python3 -m unittest discover -s scripts
-          python3 scripts/benchmark.py --repeat 3
+          blood build --release --frozen bench.direct.main -o sg-direct
+          cargo build --release --manifest-path direct/Cargo.toml
+      - name: Compare trees and cyclic graphs
+        run: python3 scripts/direct.py
       - uses: actions/upload-artifact@v4
         with:
-          name: tree-measurements
-          path: measurements.json
-          if-no-files-found: error
+          name: comparison
+          path: |
+            direct.json
+            direct/Cargo.lock
