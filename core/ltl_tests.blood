@@ -138,3 +138,31 @@ test "G atom preserves a bad prefix, closes cycles and respects fair paths" {
     let partial = explore(spec, Limits { states: 1 })
     assert ltl(partial, false, q).reason == LtlReason.Partial
 }
+
+test "query planning distinguishes roots, steps, stutter and fairness" {
+    let spec = verify.spec<LtlRequest, u64, u64>(LtlRequest {})
+    let g = explore(spec, Limits {})
+    let queries: Vec<LtlQuery> = [
+        .{ formula: [.Atom(0)], atoms: [[true,false,false]] },
+        .{ formula: [.Atom(0), .F(0), .Not(1)], atoms: [[false,true,false]] },
+        .{ formula: [.Atom(0), .Top, .And { left: 0, right: 1 }, .G(2)], atoms: [[true,true,false]] },
+        .{ formula: [.Step(0), .G(0)], steps: [[true,true,true]] },
+        .{ formula: [.Step(0), .G(0)], steps: [[true,false,true]] },
+        .{ formula: [.Atom(0), .F(0)], atoms: [[false,false,true]], strong: [[false,true,false]] },
+        .{ formula: [.Atom(0), .G(0)], atoms: [[false]] },
+    ]
+    for tlc in [false,true] {
+        for q in queries {
+            let a = ltl(g, tlc, q)
+            let b = ltl_planned(g, tlc, q)
+            assert a.verdict == b.verdict && a.reason == b.reason
+            if b.verdict is .Violated { assert ltl_replay(spec, g, tlc, b) }
+        }
+    }
+    let w = ltl_planned(g, false, queries[4])
+    assert w.prefix[0] == 1
+    let many = explore(verify.spec<LtlRequest, u64, u64>(LtlRequest { many: true }), Limits {})
+    assert ltl_planned(many, false, queries[0]).root == 1
+    let partial = explore(spec, Limits { states: 1 })
+    assert ltl_planned(partial, false, queries[0]).reason == LtlReason.Partial
+}

@@ -233,39 +233,7 @@ priv fn ltl_project(base: LtlEdges, via: Vec<u64>, edges: Vec<u64>) -> Vec<u64> 
 priv fn ltl_safety<S, A>(g: Graph<S, A>, tlc: bool, truth: Vec<bool>) -> LtlResult {
     for s in 0u64..truth.len() {
         if truth[s] { continue }
-        let states = path(g, s)
-        if states.len() == 0 { return LtlResult { reason: .Internal } }
-        let prefix: Vec<u64> = []
-        for j in 1u64..states.len() {
-            let u = states[j - 1]
-            let e = g.offsets[u]
-            while e < g.offsets[u + 1] && g.targets[e] != states[j] { e = e + 1 }
-            if e == g.offsets[u + 1] { return LtlResult { reason: .Internal } }
-            prefix.push(e)
-        }
-        // Follow one successor until a repeated vertex or legal stutter.
-        // Keep the bad state on the path even if the cycle starts later.
-        let seen = std.Map.new<u64, u64>()
-        let tail: Vec<u64> = []
-        let v = s
-        let cycle: Vec<u64> = []
-        while true {
-            if tlc || g.offsets[v] == g.offsets[v+1] {
-                for e in tail { prefix.push(e) }
-                cycle.push(g.targets.len())
-                break
-            }
-            if seen.get_cloned(v) is Option.Some(start) {
-                for k in 0u64..start { prefix.push(tail[k]) }
-                for k in start..tail.len() { cycle.push(tail[k]) }
-                break
-            }
-            seen.insert(v, tail.len())
-            let e = g.offsets[v]
-            tail.push(e)
-            v = g.targets[e]
-        }
-        return LtlResult { verdict: .Violated, reason: .Decided, root: states[0], prefix, cycle }
+        return ltl_bad(g, tlc, s, false, 0)
     }
     LtlResult { verdict: .Verified, reason: .Decided }
 }
@@ -433,4 +401,95 @@ pub fn ltl_replay<M: verify.Model<S, A>, S: std.Eq, A: std.Eq>(
     if !replay(spec, g, w.root) { return false }
     let start = ltl_walk(spec, g, tlc, w.root, w.prefix)
     start < g.states.len() && ltl_walk(spec, g, tlc, start, w.cycle) == start
+}
+
+priv fn ltl_bad<S, A>(g: Graph<S, A>, tlc: bool, s: u64, force: bool, edge: u64) -> LtlResult {
+    let states = path(g, s)
+    if states.len() == 0 { return LtlResult { reason: .Internal } }
+    let prefix: Vec<u64> = []
+    for j in 1u64..states.len() {
+        let u = states[j - 1]
+        let e = g.offsets[u]
+        while e < g.offsets[u + 1] && g.targets[e] != states[j] { e = e + 1 }
+        if e == g.offsets[u + 1] { return LtlResult { reason: .Internal } }
+        prefix.push(e)
+    }
+    // Follow one successor until a repeated vertex or legal stutter.
+    // Keep the bad state on the path even if the cycle starts later.
+    let seen = std.Map.new<u64, u64>()
+    let tail: Vec<u64> = []
+    let v = s
+    if force {
+        prefix.push(edge)
+        if edge < g.targets.len() { v = g.targets[edge] }
+    }
+    let cycle: Vec<u64> = []
+    while true {
+        if tlc || g.offsets[v] == g.offsets[v+1] {
+            for e in tail { prefix.push(e) }
+            cycle.push(g.targets.len())
+            break
+        }
+        if seen.get_cloned(v) is Option.Some(start) {
+            for k in 0u64..start { prefix.push(tail[k]) }
+            for k in start..tail.len() { cycle.push(tail[k]) }
+            break
+        }
+        seen.insert(v, tail.len())
+        let e = g.offsets[v]
+        tail.push(e)
+        v = g.targets[e]
+    }
+    return LtlResult { verdict: .Violated, reason: .Decided, root: states[0], prefix, cycle }
+}
+
+/// Opt-in planner for local predicates at roots or everywhere. No fairness.
+/// A single failing edge must itself be included in the lasso.
+pub fn ltl_planned<S, A>(g: Graph<S, A>, tlc: bool, q: LtlQuery) -> LtlResult {
+    if !g.complete || q.weak.len() != 0 || q.strong.len() != 0 { return ltl(g, tlc, q) }
+    if !ltl_valid(q, g.states.len(), g.targets.len()) { return LtlResult { reason: .Invalid } }
+    let last = q.formula.len() - 1
+    let body = last
+    let everywhere = false
+    let negate = false
+    if q.formula[last] is LtlNode.G(a) {
+        body = a
+        everywhere = true
+        if q.formula[a] is LtlNode.Atom(r) { return ltl_safety(g, tlc, q.atoms[r]) }
+    }
+    if q.formula[last] is LtlNode.Not(b) {
+        if q.formula[b] is LtlNode.F(c) {
+            body = c
+            everywhere = true
+            negate = true
+        }
+    }
+    let steps = false
+    for j in 0u64..(body + 1) {
+        let local = match q.formula[j] {
+            .Top => true, .Bottom => true, .Atom(_) => true, .Step(_) => true,
+            .Not(_) => true, .And { .. } => true, .Or { .. } => true,
+            _ => false,
+        }
+        if !local { return ltl(g, tlc, q) }
+        if q.formula[j] is LtlNode.Step(_) { steps = true }
+    }
+    let layout = ltl_layout(q.formula)
+    if layout.combinations == 0 { return ltl(g, tlc, q) }
+    let values: Vec<bool> = []
+    let count = if everywhere { g.states.len() } else { g.roots }
+    let m = g.targets.len()
+    for s in 0u64..count {
+        if steps {
+            for e in g.offsets[s]..g.offsets[s+1] {
+                let _bits = ltl_eval(q, layout, s, e, true, 0, mut values)
+                if values[body] == negate { return ltl_bad(g, tlc, s, true, e) }
+            }
+        }
+        if !steps || tlc || g.offsets[s] == g.offsets[s+1] {
+            let _other = ltl_eval(q, layout, s, m, false, 0, mut values)
+            if values[body] == negate { return ltl_bad(g, tlc, s, steps, m) }
+        }
+    }
+    LtlResult { verdict: .Verified, reason: .Decided }
 }
