@@ -1,0 +1,363 @@
+namespace sanguine
+
+/// Postorder formula DAG. Child indices must precede the parent. Last node wins.
+/// Atom and Step index rows in atoms and steps respectively.
+@derive(Copy)
+pub enum LtlNode {
+    Top, Bottom, Atom(u64), Step(u64), Not(u64), And { left: u64, right: u64 }, Or { left: u64, right: u64 },
+    X(u64), F(u64), G(u64), U { left: u64, right: u64 }, R { left: u64, right: u64 }, W { left: u64, right: u64 },
+}
+
+/// State predicates are evaluated at the source. Step predicates and each
+/// fairness class are indexed by real CSR edge ID and false on added stutters.
+/// Zero disables a budget. Trials include rejected successor valuations.
+pub struct LtlQuery {
+    formula: Vec<LtlNode>,
+    atoms: Vec<Vec<bool>> = [],
+    steps: Vec<Vec<bool>> = [],
+    weak: Vec<Vec<bool>> = [],
+    strong: Vec<Vec<bool>> = [],
+    max_nodes: u64 = 0,
+    max_edges: u64 = 0,
+    max_trials: u64 = 10000000,
+}
+
+@derive(Copy, Eq)
+pub enum LtlReason { Decided, Invalid, Partial, Width, Nodes, Edges, Trials, NoFairRun, Internal }
+
+/// For Violated, start at root and follow prefix then repeat cycle forever.
+/// Indices denote real graph edges, except g.targets.len() for added stutter.
+pub struct LtlResult {
+    verdict: Verdict = .Inconclusive,
+    reason: LtlReason,
+    root: u64 = 0,
+    prefix: Vec<u64> = [],
+    cycle: Vec<u64> = [],
+}
+
+priv fn ltl_rows(rows: Vec<Vec<bool>>, n: u64) -> bool {
+    for i in 0u64..rows.len() {
+        if rows[i].len() != n { return false }
+    }
+    true
+}
+
+priv fn ltl_valid(q: LtlQuery, n: u64, m: u64) -> bool {
+    if q.formula.len() == 0 || !ltl_rows(q.atoms, n) || !ltl_rows(q.steps, m) ||
+       !ltl_rows(q.weak, m) || !ltl_rows(q.strong, m) { return false }
+    for i in 0u64..q.formula.len() {
+        let ok = match q.formula[i] {
+            .Atom(a) => a < q.atoms.len(),
+            .Step(a) => a < q.steps.len(),
+            .Not(a) => a < i,
+            .And { left, right } => left < i && right < i,
+            .Or { left, right } => left < i && right < i,
+            .X(a) => a < i,
+            .F(a) => a < i,
+            .G(a) => a < i,
+            .U { left, right } => left < i && right < i,
+            .R { left, right } => left < i && right < i,
+            .W { left, right } => left < i && right < i,
+            .Top => true,
+            .Bottom => true,
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+priv struct LtlEdges {
+    offsets: Vec<u64> = [0u64],
+    targets: Vec<u64> = [],
+    original: Vec<u64> = [],
+    required: Vec<Vec<bool>> = [],
+    enabled: Vec<Vec<bool>> = [],
+    taken: Vec<Vec<bool>> = [],
+}
+
+// Compute enablement on real model edges before any product pruning.
+// Weak fairness: infinitely often disabled or taken. Strong fairness:
+// infinitely often enabled implies infinitely often taken.
+priv fn ltl_complete<S, A>(g: Graph<S, A>, tlc: bool, q: LtlQuery) -> LtlEdges {
+    let base = LtlEdges {}
+    let m = g.targets.len()
+    for s in 0u64..g.states.len() {
+        for e in g.offsets[s]..g.offsets[s + 1] {
+            base.targets.push(g.targets[e])
+            base.original.push(e)
+        }
+        if tlc || g.offsets[s] == g.offsets[s + 1] {
+            base.targets.push(s)
+            base.original.push(m)
+        }
+        base.offsets.push(base.targets.len())
+    }
+    for k in 0u64..(q.weak.len() + q.strong.len()) {
+        let weak = k < q.weak.len()
+        let en: Vec<bool> = []
+        let take: Vec<bool> = []
+        for s in 0u64..g.states.len() {
+            let active = false
+            for e in g.offsets[s]..g.offsets[s + 1] {
+                if weak {
+                    if q.weak[k][e] { active = true }
+                } else {
+                    if q.strong[k - q.weak.len()][e] { active = true }
+                }
+            }
+            for j in base.offsets[s]..base.offsets[s + 1] {
+                let e = base.original[j]
+                if weak {
+                    take.push(!active || (e < m && q.weak[k][e]))
+                } else {
+                    en.push(active)
+                    take.push(e < m && q.strong[k - q.weak.len()][e])
+                }
+            }
+        }
+        if weak {
+            base.required.push(move take)
+        } else {
+            base.enabled.push(move en)
+            base.taken.push(move take)
+        }
+    }
+    base
+}
+
+@derive(Copy, Eq, Hash)
+priv struct LtlKey { state: u64, bits: u64 }
+
+priv struct LtlLayout {
+    // One bit per distinct subformula needed at the NEXT time. For X a
+    // track a itself, for recursive temporal nodes track the node.
+    bits: Vec<u64> = [],
+    justice: Vec<u64> = [],
+    combinations: u64 = 1,
+}
+
+priv fn ltl_layout(nodes: Vec<LtlNode>) -> LtlLayout {
+    let layout = LtlLayout {}
+    for i in 0u64..nodes.len() { layout.bits.push(0) }
+    for i in 0u64..nodes.len() {
+        let id = match nodes[i] {
+            .X(a) => a,
+            .F(_) => i,
+            .G(_) => i,
+            .U { .. } => i,
+            .W { .. } => i,
+            .R { .. } => i,
+            _ => nodes.len(),
+        }
+        if id == i { layout.justice.push(i) }
+        if id < nodes.len() && layout.bits[id] == 0 {
+            if layout.combinations == (1u64 << 63u64) {
+                layout.combinations = 0
+                return layout
+            }
+            layout.bits[id] = layout.combinations
+            layout.combinations = layout.combinations * 2
+        }
+    }
+    layout
+}
+
+// Each edge carries its own local truth values. The target node guesses
+// next-time requirements. The current valuation must match its predecessor's
+// guess, except on the first step where we instead require a false query.
+priv fn ltl_eval(q: LtlQuery, layout: LtlLayout, state: u64, edge: u64,
+                 real: bool, guess: u64, mut values: Vec<bool>) -> u64 {
+    values.clear()
+    let current = 0u64
+    for i in 0u64..q.formula.len() {
+        let later = (layout.bits[i] & guess) != 0
+        let truth = match q.formula[i] {
+            .Top => true,
+            .Bottom => false,
+            .Atom(r) => q.atoms[r][state],
+            .Step(r) => real && q.steps[r][edge],
+            .Not(a) => !values[a],
+            .And { left, right } => values[left] && values[right],
+            .Or { left, right } => values[left] || values[right],
+            .X(a) => (layout.bits[a] & guess) != 0,
+            .F(a) => values[a] || later,
+            .G(a) => values[a] && later,
+            .U { left, right } => values[right] || (values[left] && later),
+            .R { left, right } => values[right] && (values[left] || later),
+            .W { left, right } => values[right] || (values[left] && later),
+        }
+        values.push(truth)
+        if truth { current = current | layout.bits[i] }
+    }
+    current
+}
+
+// Büchi obligations select the least solution for F/U and greatest for
+// G/R/W. These polarities are needed even under arbitrary negations.
+priv fn ltl_justice(q: LtlQuery, layout: LtlLayout, values: Vec<bool>) -> u64 {
+    let hit = 0u64
+    for k in 0u64..layout.justice.len() {
+        let i = layout.justice[k]
+        let accept = match q.formula[i] {
+            .F(a) => !values[i] || values[a],
+            .U { right, .. } => !values[i] || values[right],
+            .G(a) => values[i] || !values[a],
+            .R { right, .. } => values[i] || !values[right],
+            .W { left, .. } => values[i] || !values[left],
+            _ => false,
+        }
+        if accept { hit = hit | layout.bits[i] }
+    }
+    hit
+}
+
+priv fn ltl_lift(rows: Vec<Vec<bool>>, via: Vec<u64>) -> Vec<Vec<bool>> {
+    let lifted: Vec<Vec<bool>> = []
+    for i in 0u64..rows.len() {
+        let row: Vec<bool> = []
+        for e in 0u64..via.len() { row.push(rows[i][via[e]]) }
+        lifted.push(move row)
+    }
+    lifted
+}
+
+priv fn ltl_project(base: LtlEdges, via: Vec<u64>, edges: Vec<u64>) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in 0u64..edges.len() { ids.push(base.original[via[edges[i]]]) }
+    ids
+}
+
+/// Universal fair-path LTL on a complete immutable graph. TLC adds an
+/// optional stutter everywhere. Terminal adds one just at dead ends.
+pub fn ltl<S, A>(g: Graph<S, A>, tlc: bool, q: LtlQuery) -> LtlResult {
+    if !g.complete { return LtlResult { reason: .Partial } }
+    if !ltl_valid(q, g.states.len(), g.targets.len()) { return LtlResult { reason: .Invalid } }
+    let layout = ltl_layout(q.formula)
+    if layout.combinations == 0 { return LtlResult { reason: .Width } }
+    if q.max_nodes != 0 && g.roots > q.max_nodes { return LtlResult { reason: .Nodes } }
+    let base = ltl_complete(g, tlc, q)
+    if q.weak.len() != 0 || q.strong.len() != 0 {
+        let feasible = fair_cycle(g.roots, base.offsets, base.targets, base.required, base.enabled, base.taken)
+        if !feasible.valid { return LtlResult { reason: .Internal } }
+        if !feasible.found { return LtlResult { reason: .NoFairRun } }
+    }
+
+    let ids = std.Map.new<LtlKey, u64>()
+    let queue: Vec<LtlKey> = []
+    // Root placeholders never appear as edge destinations. Revisiting a root
+    // state checks its expected bits like every other noninitial position.
+    for r in 0u64..g.roots { queue.push(LtlKey { state: r, bits: 0 }) }
+    let offsets: Vec<u64> = [0u64]
+    let targets: Vec<u64> = []
+    let via: Vec<u64> = []
+    let justice: Vec<u64> = []
+    let values: Vec<bool> = []
+    let trials = 0u64
+    let head = 0u64
+    while head < queue.len() {
+        let item = queue[head]
+        let s = item.state
+        for e in base.offsets[s]..base.offsets[s + 1] {
+            let original = base.original[e]
+            for guess in 0u64..layout.combinations {
+                if q.max_trials != 0 {
+                    if trials >= q.max_trials { return LtlResult { reason: .Trials } }
+                    trials = trials + 1
+                }
+                let current = ltl_eval(q, layout, s, original, original < g.targets.len(), guess, mut values)
+                if head < g.roots {
+                    if values[values.len() - 1] { continue }
+                } else if item.bits != current { continue }
+                if q.max_edges != 0 && targets.len() >= q.max_edges { return LtlResult { reason: .Edges } }
+                let key = LtlKey { state: base.targets[e], bits: guess }
+                if ids.get_cloned(key) is Option.Some(id) {
+                    targets.push(id)
+                } else {
+                    if q.max_nodes != 0 && queue.len() >= q.max_nodes { return LtlResult { reason: .Nodes } }
+                    let id = queue.len()
+                    targets.push(id)
+                    ids.insert(key, id)
+                    queue.push(key)
+                }
+                via.push(e)
+                justice.push(ltl_justice(q, layout, values))
+            }
+        }
+        offsets.push(targets.len())
+        head = head + 1
+    }
+    let required = ltl_lift(base.required, via)
+    for i in 0u64..layout.justice.len() {
+        let bit = layout.bits[layout.justice[i]]
+        let row: Vec<bool> = []
+        for e in 0u64..justice.len() { row.push((justice[e] & bit) != 0) }
+        required.push(move row)
+    }
+    let enabled = ltl_lift(base.enabled, via)
+    let taken = ltl_lift(base.taken, via)
+    let w = fair_cycle(g.roots, offsets, targets, required, enabled, taken)
+    if !w.valid { return LtlResult { reason: .Internal } }
+    if !w.found { return LtlResult { verdict: .Verified, reason: .Decided } }
+    if !replay_fair_cycle(w, g.roots, offsets, targets, required, enabled, taken) {
+        return LtlResult { reason: .Internal }
+    }
+    LtlResult {
+        verdict: .Violated, reason: .Decided, root: w.root,
+        prefix: ltl_project(base, via, w.prefix),
+        cycle: ltl_project(base, via, w.cycle),
+    }
+}
+
+// Replay the enabled-edge ordinal in model order. A synthetic Terminal
+// step also requires that the state still has no enabled transition.
+priv fn ltl_walk<M: verify.Model<S, A>, S: std.Eq, A: std.Eq>(
+    spec: verify.Spec<M, S, A, verify.Exact<M, S>>, g: Graph<S, A>, tlc: bool,
+    start: u64, edges: Vec<u64>,
+) -> u64 {
+    let bad = g.states.len()
+    let pos = start
+    let acts: Vec<A> = []
+    for i in 0u64..edges.len() {
+        let e = edges[i]
+        let silent = e == g.targets.len()
+        if silent && tlc { continue }
+        if silent {
+            if g.offsets[pos] != g.offsets[pos + 1] { return bad }
+        } else if e < g.offsets[pos] || e >= g.offsets[pos + 1] { return bad }
+        acts.clear()
+        verify.Model.actions(spec.model, g.states[pos], mut acts)
+        let ordinal = g.offsets[pos]
+        let seen = false
+        for j in 0u64..acts.len() {
+            if verify.Model.step(spec.model, g.states[pos], acts[j]) is Option.Some(next_state) {
+                if silent { return bad }
+                if ordinal == e {
+                    if !std.Eq.eq(acts[j], g.actions[e]) || !std.Eq.eq(next_state, g.states[g.targets[e]]) {
+                        return bad
+                    }
+                    seen = true
+                    break
+                }
+                ordinal = ordinal + 1
+            }
+        }
+        if !silent {
+            if !seen { return bad }
+            pos = g.targets[e]
+        }
+    }
+    pos
+}
+
+/// Check a concrete execution, including nonempty cycle closure. As with
+/// replay(), a changed proposition or fairness condition needs a fresh check.
+pub fn ltl_replay<M: verify.Model<S, A>, S: std.Eq, A: std.Eq>(
+    spec: verify.Spec<M, S, A, verify.Exact<M, S>>, g: Graph<S, A>, tlc: bool, w: LtlResult,
+) -> bool {
+    if !g.complete || w.verdict != Verdict.Violated || w.root >= g.roots || w.cycle.len() == 0 {
+        return false
+    }
+    if !replay(spec, g, w.root) { return false }
+    let start = ltl_walk(spec, g, tlc, w.root, w.prefix)
+    start < g.states.len() && ltl_walk(spec, g, tlc, start, w.cycle) == start
+}
