@@ -1,0 +1,137 @@
+namespace sanguine
+
+@derive(Copy)
+struct CtlTiny { mask: u64, all_roots: bool = true }
+
+fn ctl_bit(bits: u64, i: u64) -> bool {
+    let rest = bits
+    for _ in 0u64..i { rest = rest / 2 }
+    rest % 2 == 1
+}
+
+impl verify.Model<u64, u64> for CtlTiny {
+    fn init(m: Self, mut out: Vec<u64>) {
+        out.push(0)
+        if m.all_roots {
+            out.push(1)
+            out.push(2)
+        }
+    }
+    fn actions(_m: Self, _s: u64, mut out: Vec<u64>) {
+        for i in 0u64..3u64 { out.push(i) }
+    }
+    fn step(m: Self, s: u64, a: u64) -> Option<u64> {
+        if ctl_bit(m.mask, 3 * s + a) { .Some(a) } else { .None }
+    }
+}
+
+fn ctl_bits(mask: u64) -> Vec<bool> {
+    [ctl_bit(mask, 0), ctl_bit(mask, 1), ctl_bit(mask, 2)]
+}
+
+// Independent reference: directly scan each bit-matrix row. No reverse
+// edges, counters, duality or SCCs. Quantify only over the completed row.
+fn ctl_ref_next(mask: u64, tlc: bool, p: Vec<bool>, all_paths: bool) -> Vec<bool> {
+    let row: Vec<bool> = []
+    for i in 0u64..3u64 {
+        let value = all_paths
+        let any = false
+        for j in 0u64..3u64 {
+            if ctl_bit(mask, 3 * i + j) {
+                any = true
+                if p[j] != all_paths { value = !all_paths }
+            }
+        }
+        if (tlc || !any) && p[i] != all_paths { value = !all_paths }
+        row.push(value)
+    }
+    row
+}
+
+// Starting at bottom (until) or top (globally), three synchronous
+// rounds suffice for a monotone operator over a three-element set.
+fn ctl_ref_fp(mask: u64, tlc: bool, lhs: Vec<bool>, rhs: Vec<bool>,
+              all_paths: bool, greatest: bool) -> Vec<bool> {
+    let prev = [greatest, greatest, greatest]
+    for _ in 0u64..3u64 {
+        let step_row = ctl_ref_next(mask, tlc, prev, all_paths)
+        let row: Vec<bool> = []
+        for i in 0u64..3u64 {
+            row.push(rhs[i] || (lhs[i] && step_row[i]))
+        }
+        prev = move row
+    }
+    prev
+}
+
+fn ctl_matches(result: CtlResult, expected: Vec<bool>) -> bool {
+    if result.labels.len() != 3 { return false }
+    let first = 3u64
+    for i in 0u64..3u64 {
+        if result.labels[i] != expected[i] { return false }
+        if first == 3 && !expected[i] { first = i }
+    }
+    if first == 3 { return result.verdict == Verdict.Verified }
+    result.verdict == Verdict.Violated && result.state == first
+}
+
+test "CTL labels on all three-state relations and goal sets under both completions" {
+    for mask in 0u64..512u64 {
+        let spec = verify.spec<CtlTiny, u64, u64>(CtlTiny { mask })
+        let g = explore(spec, Limits {})
+        for tlc in [false, true] {
+            for goal in 0u64..8u64 {
+                let p = ctl_bits(goal)
+                let guard = ctl_bits(mask % 8)
+                let atoms: Vec<Vec<bool>> = [ctl_bits(goal), ctl_bits(mask % 8)]
+                let ef = ctl_ref_fp(mask, tlc, ctl_bits(7), p, false, false)
+                let nested = ctl_ref_fp(mask, tlc, ef, ctl_bits(0), true, true)
+                assert ctl_matches(ctl(g, tlc, atoms, [.Atom(0), .EX(0)]), ctl_ref_next(mask, tlc, p, false))
+                assert ctl_matches(ctl(g, tlc, atoms, [.Atom(0), .AX(0)]), ctl_ref_next(mask, tlc, p, true))
+                assert ctl_matches(ctl(g, tlc, atoms, [.Atom(0), .EF(0)]), ef)
+                assert ctl_matches(ctl(g, tlc, atoms, [.Atom(0), .AF(0)]),
+                                   ctl_ref_fp(mask, tlc, ctl_bits(7), p, true, false))
+                assert ctl_matches(ctl(g, tlc, atoms, [.Atom(0), .EG(0)]),
+                                   ctl_ref_fp(mask, tlc, p, ctl_bits(0), false, true))
+                assert ctl_matches(ctl(g, tlc, atoms, [.Atom(0), .AG(0)]),
+                                   ctl_ref_fp(mask, tlc, p, ctl_bits(0), true, true))
+                assert ctl_matches(ctl(g, tlc, atoms, [.Atom(0), .Atom(1), .EU { left: 1, right: 0 }]),
+                                   ctl_ref_fp(mask, tlc, guard, p, false, false))
+                assert ctl_matches(ctl(g, tlc, atoms, [.Atom(0), .Atom(1), .AU { left: 1, right: 0 }]),
+                                   ctl_ref_fp(mask, tlc, guard, p, true, false))
+                let result = ctl(g, tlc, atoms, [.Atom(0), .EF(0), .AG(1)])
+                assert ctl_matches(result, nested)
+                assert result.verdict == recover(g, tlc, p).verdict
+            }
+        }
+    }
+}
+
+test "CTL recovery trap, malformed formulas, partial exploration and parallel edges" {
+    // Edges 0->1 and 0->2. State 2 is the goal, state 1 is a trap.
+    let spec = verify.spec<CtlTiny, u64, u64>(CtlTiny { mask: 6, all_roots: false })
+    let g = explore(spec, Limits {})
+    let goal = ctl_bits(4)
+    let trap = recover(g, false, goal)
+    assert trap.verdict == Verdict.Violated && trap.state == 1
+    assert path(g, trap.state).len() == 2 && replay(spec, g, trap.state)
+    let atoms: Vec<Vec<bool>> = [ctl_bits(4)]
+    assert ctl(g, false, atoms, [.Atom(0), .EF(0), .AG(1)]).state == 0
+    assert ctl(g, false, atoms, [.Atom(0), .Not(0), .Or { left: 0, right: 1 },
+        .Top, .And { left: 2, right: 3 }, .AG(4)]).verdict == Verdict.Verified
+    assert ctl(g, false, atoms, [.Bottom]).verdict == Verdict.Violated
+    assert ctl(g, false, atoms, []).verdict == Verdict.Inconclusive
+    assert ctl(g, false, atoms, [.Atom(1)]).verdict == Verdict.Inconclusive
+    assert ctl(g, false, atoms, [.Not(0)]).verdict == Verdict.Inconclusive
+    assert ctl(g, false, atoms, [.Top, .EU { left: 0, right: 2 }]).verdict == Verdict.Inconclusive
+    assert ctl(g, false, [[true]], [.Atom(0)]).verdict == Verdict.Inconclusive
+    assert recover(g, false, []).verdict == Verdict.Inconclusive
+    let partial = explore(spec, Limits { edges: 1 })
+    assert ctl(partial, false, [], [.Top]).verdict == Verdict.Inconclusive
+    assert recover(partial, false, [true, true]).verdict == Verdict.Inconclusive
+    let routes = verify.spec<Routes, u64, u64>(Routes {})
+    let parallel = explore(routes, Limits {})
+    let finish: Vec<Vec<bool>> = [[false, false, false, false, true]]
+    assert ctl(parallel, false, finish, [.Atom(0), .AF(0)]).verdict == Verdict.Verified
+    assert ctl(parallel, true, finish, [.Atom(0), .AF(0)]).verdict == Verdict.Violated
+}

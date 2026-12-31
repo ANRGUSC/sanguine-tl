@@ -1,0 +1,196 @@
+namespace sanguine
+
+/// Postorder CTL formula. Atom indexes a state-predicate row. All other
+/// operands index earlier nodes. The final node is the query.
+@derive(Copy)
+pub enum CtlNode {
+    Top, Bottom, Atom(u64), Not(u64),
+    And { left: u64, right: u64 }, Or { left: u64, right: u64 },
+    EX(u64), AX(u64), EF(u64), AF(u64), EG(u64), AG(u64),
+    EU { left: u64, right: u64 }, AU { left: u64, right: u64 },
+}
+
+/// Labels cover all states for a decisive answer. On violation, state
+/// identifies a failing root, not necessarily a finite counterexample.
+pub struct CtlResult {
+    verdict: Verdict,
+    state: u64 = 0,
+    labels: Vec<bool>,
+}
+
+priv struct CtlReverse {
+    offsets: buf<u64>,
+    sources: buf<u64>,
+    degree: buf<u64>,
+}
+
+// Include one synthetic self-loop at dead ends, or everywhere under Tlc.
+// Count parallel edges separately in both directions.
+priv fn ctl_reverse<S, A>(g: Graph<S, A>, tlc: bool) -> CtlReverse {
+    let n = g.states.len()
+    let offsets = std.buf.filled<u64>(n + 1, 0)
+    let degree = std.buf.filled<u64>(n, 0)
+    let cursor = std.buf.filled<u64>(n, 0)
+    for i in 0..n {
+        let d = g.offsets[i + 1] - g.offsets[i]
+        let extra = if tlc || d == 0 { 1u64 } else { 0u64 }
+        degree.set(i, d + extra)
+        offsets.set(i + 1, extra)
+    }
+    for e in 0..g.targets.len() {
+        let k = g.targets[e] + 1
+        offsets.set(k, offsets.get(k) + 1)
+    }
+    for i in 0..n {
+        cursor.set(i, offsets.get(i))
+        offsets.set(i + 1, offsets.get(i + 1) + offsets.get(i))
+    }
+    let sources = std.buf.filled<u64>(offsets.get(n), 0)
+    for i in 0..n {
+        for e in g.offsets[i]..g.offsets[i + 1] {
+            let to = g.targets[e]
+            sources.set(cursor.get(to), i)
+            cursor.set(to, cursor.get(to) + 1)
+        }
+        if tlc || g.offsets[i] == g.offsets[i + 1] {
+            sources.set(cursor.get(i), i)
+            cursor.set(i, cursor.get(i) + 1)
+        }
+    }
+    CtlReverse { offsets, sources, degree }
+}
+
+// Empty guard means true. For globally, compute the dual until on the
+// negated goal, then complement the resulting labels.
+priv fn ctl_until(rev: CtlReverse, guard: Vec<bool>, goal: Vec<bool>,
+                  universal: bool, dual: bool) -> Vec<bool> {
+    let n = goal.len()
+    let hit = std.buf.filled<bool>(n, false)
+    let pending = std.buf.filled<u64>(n, 0)
+    let queue: Vec<u64> = []
+    for i in 0..n {
+        pending.set(i, rev.degree.get(i))
+        if goal[i] != dual {
+            hit.set(i, true)
+            queue.push(i)
+        }
+    }
+    // Each edge reaches this loop at most once. An AU predecessor joins
+    // only after every outgoing edge has a target in the least fixed point.
+    let head = 0u64
+    while head < queue.len() {
+        let v = queue[head]
+        head = head + 1
+        for e in rev.offsets.get(v)..rev.offsets.get(v + 1) {
+            let p = rev.sources.get(e)
+            if hit.get(p) || (guard.len() != 0 && !guard[p]) { continue }
+            if universal {
+                pending.set(p, pending.get(p) - 1)
+                if pending.get(p) != 0 { continue }
+            }
+            hit.set(p, true)
+            queue.push(p)
+        }
+    }
+    let row: Vec<bool> = []
+    for i in 0..n { row.push(hit.get(i) != dual) }
+    row
+}
+
+priv fn ctl_next(rev: CtlReverse, goal: Vec<bool>, universal: bool) -> Vec<bool> {
+    let n = goal.len()
+    let hit = std.buf.filled<bool>(n, universal)
+    for i in 0..n {
+        if goal[i] != universal {
+            for e in rev.offsets.get(i)..rev.offsets.get(i + 1) {
+                hit.set(rev.sources.get(e), !universal)
+            }
+        }
+    }
+    let row: Vec<bool> = []
+    for i in 0..n { row.push(hit.get(i)) }
+    row
+}
+
+priv fn ctl_valid(node: CtlNode, k: u64, count: u64) -> bool {
+    match node {
+        .Top => true,
+        .Bottom => true,
+        .Atom(a) => a < count,
+        .Not(a) => a < k,
+        .And { left, right } => left < k && right < k,
+        .Or { left, right } => left < k && right < k,
+        .EX(a) => a < k,
+        .AX(a) => a < k,
+        .EF(a) => a < k,
+        .AF(a) => a < k,
+        .EG(a) => a < k,
+        .AG(a) => a < k,
+        .EU { left, right } => left < k && right < k,
+        .AU { left, right } => left < k && right < k,
+    }
+}
+
+/// Nested CTL over immutable, completed BFS graphs, without fairness.
+/// Pass tlc=false for Terminal completion. Malformed inputs are inconclusive.
+pub fn ctl<S, A>(g: Graph<S, A>, tlc: bool, atoms: Vec<Vec<bool>>,
+                 nodes: Vec<CtlNode>) -> CtlResult {
+    let n = g.states.len()
+    if !g.complete || g.roots == 0 || nodes.len() == 0 {
+        return CtlResult { verdict: .Inconclusive, labels: [] }
+    }
+    for i in 0..atoms.len() {
+        if atoms[i].len() != n { return CtlResult { verdict: .Inconclusive, labels: [] } }
+    }
+    for k in 0..nodes.len() {
+        if !ctl_valid(nodes[k], k, atoms.len()) {
+            return CtlResult { verdict: .Inconclusive, labels: [] }
+        }
+    }
+    let rev = ctl_reverse(g, tlc)
+    let rows: Vec<Vec<bool>> = []
+    for k in 0..nodes.len() {
+        let row: Vec<bool> = []
+        match nodes[k] {
+            .Top => { for i in 0..n { row.push(true) } },
+            .Bottom => { for i in 0..n { row.push(false) } },
+            .Atom(a) => { for i in 0..n { row.push(atoms[a][i]) } },
+            .Not(a) => { for i in 0..n { row.push(!rows[a][i]) } },
+            .And { left, right } => {
+                for i in 0..n { row.push(rows[left][i] && rows[right][i]) }
+            },
+            .Or { left, right } => {
+                for i in 0..n { row.push(rows[left][i] || rows[right][i]) }
+            },
+            .EX(a) => { row = ctl_next(rev, rows[a], false) },
+            .AX(a) => { row = ctl_next(rev, rows[a], true) },
+            .EF(a) => { row = ctl_until(rev, [], rows[a], false, false) },
+            .AF(a) => { row = ctl_until(rev, [], rows[a], true, false) },
+            .EG(a) => { row = ctl_until(rev, [], rows[a], true, true) },
+            .AG(a) => { row = ctl_until(rev, [], rows[a], false, true) },
+            .EU { left, right } => { row = ctl_until(rev, rows[left], rows[right], false, false) },
+            .AU { left, right } => { row = ctl_until(rev, rows[left], rows[right], true, false) },
+        }
+        rows.push(move row)
+    }
+    let last = rows.len() - 1
+    let labels: Vec<bool> = []
+    for i in 0..n { labels.push(rows[last][i]) }
+    for i in 0..g.roots {
+        if !labels[i] { return CtlResult { verdict: .Violated, state: i, labels } }
+    }
+    CtlResult { verdict: .Verified, labels }
+}
+
+/// AG EF goal. Unlike the generic CTL result, a violation identifies the
+/// first BFS state from which no goal is reachable. Use path/replay on it.
+pub fn recover<S, A>(g: Graph<S, A>, tlc: bool, goal: Vec<bool>) -> Answer {
+    if !g.complete || g.roots == 0 || goal.len() != g.states.len() {
+        return Answer { verdict: .Inconclusive }
+    }
+    let good = ctl_until(ctl_reverse(g, tlc), [], goal, false, false)
+    for i in 0..good.len() {
+        if !good[i] { return Answer { verdict: .Violated, state: i } }
+    }
+    Answer { verdict: .Verified }
+}
