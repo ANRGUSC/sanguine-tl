@@ -1,0 +1,171 @@
+namespace sanguine
+
+@derive(Copy, Eq)
+pub enum Coverage { Complete, AtLeast, Stopped }
+
+/// Prefix and cycle contain original edge IDs, with the same silent
+/// sentinel as LtlResult. A finite failure has an empty cycle.
+pub struct Diagnostic {
+    key: u64,
+    seen: u64 = 1,
+    follows: bool = false,
+    root: u64,
+    prefix: Vec<u64> = [],
+    cycle: Vec<u64> = [],
+}
+
+/// Only Complete with no groups means no violations. AtLeast samples
+/// temporal behaviors. Stopped includes partial and malformed inputs.
+pub struct Diagnostics {
+    coverage: Coverage = .Stopped,
+    groups: Vec<Diagnostic> = [],
+}
+
+priv fn group_add(mut out: Diagnostics, mut index: std.Map<u64, u64>,
+                  key: u64, follows: bool, source: u64, last: u64,
+                  parent: buf<u64>, incoming: buf<u64>, sentinel: u64) {
+    if index.get_cloned(key) is Option.Some(i) {
+        out.groups[i].seen = out.groups[i].seen + 1
+        return
+    }
+    let v = source
+    let steps: Vec<u64> = []
+    if last != sentinel { steps.push(last) }
+    while parent.get(v) != v {
+        steps.push(incoming.get(v))
+        v = parent.get(v)
+    }
+    steps.reverse()
+    index.insert(key, out.groups.len())
+    out.groups.push(Diagnostic { key, follows, root: v, prefix: move steps })
+}
+
+// Scan in two orders. First BFS along good steps only, retaining a shortest
+// independent failure for each key. Then scan the remaining sources in
+// original BFS order to count and report unavoidable follow-on failures.
+priv fn group_scan<S, A>(g: Graph<S, A>, states: bool, good: Vec<bool>, keys: Vec<u64>) -> Diagnostics {
+    let n = g.states.len()
+    let m = g.targets.len()
+    let size = if states { n } else { m }
+    if !g.complete || good.len() != size || keys.len() != size { return Diagnostics {} }
+    let out = Diagnostics { coverage: .Complete }
+    let index = std.Map.new<u64, u64>()
+    let seen = std.buf.filled<bool>(n, false)
+    let parent = std.buf.filled<u64>(n, 0)
+    let incoming = std.buf.filled<u64>(n, m)
+    let queue: Vec<u64> = []
+    for s in 0u64..g.roots {
+        parent.set(s, s)
+        if states && !good[s] {
+            group_add(mut out, mut index, keys[s], false, s, m, parent, incoming, m)
+        } else {
+            queue.push(s)
+            seen.set(s, true)
+        }
+    }
+    let head = 0u64
+    while head < queue.len() {
+        let i = queue[head]
+        head = head + 1
+        for e in g.offsets[i]..g.offsets[i + 1] {
+            let v = g.targets[e]
+            let k = if states { v } else { e }
+            if !good[k] {
+                group_add(mut out, mut index, keys[k], false, i, e, parent, incoming, m)
+            } else if !seen.get(v) {
+                parent.set(v, i)
+                incoming.set(v, e)
+                seen.set(v, true)
+                queue.push(v)
+            }
+        }
+    }
+    for i in 0u64..n {
+        parent.set(i, g.parents[i])
+        incoming.set(i, g.incoming[i])
+    }
+    for i in 0u64..n {
+        if seen.get(i) || (states && !good[i]) { continue }
+        for e in g.offsets[i]..g.offsets[i + 1] {
+            let k = if states { g.targets[e] } else { e }
+            if !good[k] {
+                group_add(mut out, mut index, keys[k], true, i, e, parent, incoming, m)
+            }
+        }
+    }
+    out
+}
+
+/// One occurrence per failing root and per transition from a good state
+/// to a failing state. Each key belongs to the destination state. Deadlocks
+/// can be grouped by marking states with no real successors as failing.
+pub fn group_states<S, A>(g: Graph<S, A>, good: Vec<bool>, keys: Vec<u64>) -> Diagnostics {
+    group_scan(g, true, good, keys)
+}
+
+/// One occurrence per failing real edge, with one key per real edge.
+pub fn group_steps<S, A>(g: Graph<S, A>, good: Vec<bool>, keys: Vec<u64>) -> Diagnostics {
+    group_scan(g, false, good, keys)
+}
+
+/// Re-execute a finite diagnostic. Recheck the predicate separately.
+pub fn replay_group<M: verify.Model<S, A>, S: std.Eq, A: std.Eq>(
+    spec: verify.Spec<M, S, A, verify.Exact<M, S>>, g: Graph<S, A>, w: Diagnostic,
+) -> bool {
+    if !g.complete || w.root >= g.roots || w.cycle.len() != 0 || !replay(spec, g, w.root) {
+        return false
+    }
+    for i in 0u64..w.prefix.len() {
+        if w.prefix[i] >= g.targets.len() { return false }
+    }
+    ltl_walk(spec, g, false, w.root, w.prefix) < g.states.len()
+}
+
+/// Sample one fair violating lasso per key that occurs infinitely often.
+/// One execution can witness multiple keys. seen counts returned samples,
+/// never the number of paths. The silent key may equal a real key.
+pub fn group_ltl<S, A>(g: Graph<S, A>, tlc: bool, q: LtlQuery,
+                       keys: Vec<u64>, silent_key: u64) -> Diagnostics {
+    let m = g.targets.len()
+    if keys.len() != m { return Diagnostics {} }
+    let decision = ltl(g, tlc, q)
+    if decision.verdict == Verdict.Verified { return Diagnostics { coverage: .Complete } }
+    if decision.verdict != Verdict.Violated { return Diagnostics {} }
+    let base = ltl_complete(g, tlc, q)
+    let pr = ltl_product(m, base, q, ltl_layout(q.formula), 0, g.roots)
+    let out = Diagnostics {}
+    if pr.reason != LtlReason.Decided { return out }
+    let labels: Vec<u64> = []
+    let distinct: Vec<u64> = []
+    let index = std.Map.new<u64, u64>()
+    for j in 0u64..pr.via.len() {
+        let e = base.original[pr.via[j]]
+        let key = if e == m { silent_key } else { keys[e] }
+        labels.push(key)
+        if !index.contains(key) {
+            index.insert(key, distinct.len())
+            distinct.push(key)
+        }
+    }
+    let required = pr.required.clone()
+    for k in 0u64..distinct.len() {
+        let key = distinct[k]
+        let hits: Vec<bool> = []
+        for j in 0u64..labels.len() { hits.push(labels[j] == key) }
+        required.push(move hits)
+        let w = fair_cycle(g.roots, pr.offsets, pr.targets, required, pr.enabled, pr.taken)
+        if !w.valid { return out }
+        if w.found {
+            if !replay_fair_cycle(w, g.roots, pr.offsets, pr.targets, required, pr.enabled, pr.taken) {
+                return out
+            }
+            out.groups.push(Diagnostic {
+                key, root: w.root, prefix: ltl_project(base, pr.via, w.prefix),
+                cycle: ltl_project(base, pr.via, w.cycle),
+            })
+        }
+        required.truncate(pr.required.len())
+    }
+    if out.groups.len() != 0 { out.coverage = .AtLeast }
+    out
+}

@@ -1,0 +1,250 @@
+namespace wire
+
+// Private interface to adapter/bridge.py, which validates the request,
+// decodes labels and assigns dense BFS IDs before invoking this process.
+struct Rows { roots: u64, offsets: Vec<u64>, targets: Vec<u64> }
+impl verify.Model<u64, u64> for Rows {
+    fn init(m: Self, mut out: Vec<u64>) {
+        for i in 0u64..m.roots { out.push(i) }
+    }
+    fn actions(m: Self, s: u64, mut out: Vec<u64>) {
+        for e in m.offsets[s]..m.offsets[s+1] { out.push(e) }
+    }
+    fn step(m: Self, _s: u64, e: u64) -> Option<u64> { .Some(m.targets[e]) }
+}
+
+@derive(Copy)
+struct Node { op: u64, a: u64, b: u64 }
+struct Input { data: Vec<u64>, pos: u64 = 0 }
+fn word(mut r: Input) -> u64 {
+    let n = r.data[r.pos]
+    r.pos = r.pos + 1
+    n
+}
+fn row(mut r: Input) -> Vec<u64> {
+    let n = word(mut r)
+    let ids: Vec<u64> = []
+    for i in 0u64..n { ids.push(word(mut r)) }
+    ids
+}
+fn column(rows: Vec<Vec<u64>>, atom: u64) -> Vec<bool> {
+    let result: Vec<bool> = []
+    for i in 0u64..rows.len() {
+        let yes = false
+        for j in 0u64..rows[i].len() {
+            if rows[i][j] == atom { yes = true; break }
+        }
+        result.push(yes)
+    }
+    result
+}
+struct Reply {
+    status: u64, start: u64 = 0, prefix: Vec<u64> = [], cycle: Vec<u64> = []
+}
+fn direct(g: sanguine.Graph<u64,u64>, kind: u64, tlc: bool, p: Vec<bool>) -> Reply {
+    let id = g.states.len()
+    if kind == 2 {
+        let a = sanguine.recover(g, tlc, p)
+        if a.verdict == sanguine.Verdict.Inconclusive { return Reply { status: 4 } }
+        if a.verdict == sanguine.Verdict.Violated { id = a.state }
+    } else {
+        for i in 0u64..g.states.len() {
+            if p[i] == (kind == 1) { id = i; break }
+        }
+    }
+    if id == g.states.len() { return Reply { status: if kind == 1 { 3u64 } else { 0u64 } } }
+    let ids = sanguine.path(g, id)
+    let hops: Vec<u64> = []
+    for i in 1u64..ids.len() {
+        let source = ids[i-1]
+        for e in g.offsets[source]..g.offsets[source+1] {
+            if g.targets[e] == ids[i] { hops.push(e); break }
+        }
+    }
+    Reply { status: if kind == 1 { 2u64 } else { 1u64 }, start: ids[0], prefix: move hops }
+}
+
+// Ignore unrelated nodes, including path quantifiers from other queries.
+// The two node vectors have matching positions. Unused variants are Bottom.
+fn temporal(g: sanguine.Graph<u64,u64>, tlc: bool, nodes: Vec<Node>,
+            states: Vec<Vec<u64>>, steps: Vec<Vec<u64>>, root: u64, kind: u64,
+            move weak: Vec<Vec<bool>>, move strong: Vec<Vec<bool>>, pn: u64, pe: u64) -> Reply {
+    let needed = std.buf.filled<bool>(root+1, false)
+    needed.set(root, true)
+    for j in 0u64..(root+1) {
+        let i = root-j
+        if !needed.get(i) { continue }
+        let node = nodes[i]
+        if node.op >= 2 { needed.set(node.a, true) }
+        if node.op >= 6 && node.op <= 12 { needed.set(node.b, true) }
+    }
+    let linear: Vec<sanguine.LtlNode> = []
+    let star: Vec<sanguine.StarNode> = []
+    let ids = std.buf.filled<u64>(root+1, 0)
+    let atoms: Vec<Vec<bool>> = []
+    let actions: Vec<Vec<bool>> = []
+    for i in 0u64..(root+1) {
+        if !needed.get(i) { continue }
+        let node = nodes[i]
+        let a = if node.op >= 2 { ids.get(node.a) } else { 0u64 }
+        let b = if node.op >= 6 && node.op <= 12 { ids.get(node.b) } else { 0u64 }
+        let op = node.op
+        if op == 0 {
+            linear.push(.Atom(atoms.len()))
+            star.push(.Atom(atoms.len()))
+            atoms.push(column(states, i))
+        } else if op == 1 {
+            linear.push(.Step(actions.len()))
+            star.push(.Bottom)
+            actions.push(column(steps, i))
+        } else if op == 8 || op == 12 {
+            let neg = linear.len()
+            linear.push(.Not(a))
+            star.push(.Not(a))
+            let rhs = b
+            if op == 12 {
+                rhs = linear.len()
+                linear.push(.F(b))
+                star.push(.F(b))
+            }
+            linear.push(.Or { left: neg, right: rhs })
+            star.push(.Or { left: neg, right: rhs })
+            if op == 12 {
+                let disj = linear.len()-1
+                linear.push(.G(disj))
+                star.push(.G(disj))
+            }
+        } else if op == 13 || op == 14 {
+            linear.push(.Bottom)
+            if op == 13 { star.push(.Exists(a)) } else { star.push(.Forall(a)) }
+        } else if op == 2 {
+            linear.push(.Not(a))
+            star.push(.Not(a))
+        } else if op == 3 {
+            linear.push(.X(a))
+            star.push(.X(a))
+        } else if op == 4 {
+            linear.push(.G(a))
+            star.push(.G(a))
+        } else if op == 5 {
+            linear.push(.F(a))
+            star.push(.F(a))
+        } else if op == 6 {
+            linear.push(.And { left: a, right: b })
+            star.push(.And { left: a, right: b })
+        } else if op == 7 {
+            linear.push(.Or { left: a, right: b })
+            star.push(.Or { left: a, right: b })
+        } else if op == 9 {
+            linear.push(.U { left: a, right: b })
+            star.push(.U { left: a, right: b })
+        } else if op == 10 {
+            linear.push(.W { left: a, right: b })
+            star.push(.W { left: a, right: b })
+        } else if op == 11 {
+            linear.push(.R { left: a, right: b })
+            star.push(.R { left: a, right: b })
+        } else { return Reply { status: 4 } }
+        ids.set(i, linear.len()-1)
+    }
+    if kind == 3 {
+        let result = sanguine.ltl(g, tlc, sanguine.LtlQuery {
+            formula: move linear, atoms: move atoms, steps: move actions,
+            weak: move weak, strong: move strong, max_nodes: pn, max_edges: pe,
+        })
+        if result.verdict == sanguine.Verdict.Verified { return Reply { status: 0 } }
+        if result.verdict == sanguine.Verdict.Violated {
+            return Reply { status: 1, start: result.root, prefix: result.prefix.clone(), cycle: result.cycle.clone() }
+        }
+        return Reply { status: 4 }
+    }
+    let value = sanguine.ctl_star(g, tlc, sanguine.StarQuery {
+        formula: move star, atoms: move atoms, weak: move weak, strong: move strong,
+        max_nodes: pn, max_edges: pe,
+    })
+    if value.verdict == sanguine.Verdict.Verified { return Reply { status: 0 } }
+    if value.verdict == sanguine.Verdict.Violated { return Reply { status: 1, start: value.state } }
+    Reply { status: 4 }
+}
+
+fn render(v: Reply) -> str {
+    let fields: Vec<str> = []
+    fields.push(std.text.show(v.status))
+    fields.push(std.text.show(v.start))
+    fields.push(std.text.show(v.prefix.len()))
+    for i in 0u64..v.prefix.len() { fields.push(std.text.show(v.prefix[i])) }
+    fields.push(std.text.show(v.cycle.len()))
+    for i in 0u64..v.cycle.len() { fields.push(std.text.show(v.cycle[i])) }
+    std.text.join(fields, " ")
+}
+
+fn process(mut r: Input) -> Vec<str> {
+    let tlc = word(mut r) == 1
+    let roots = word(mut r)
+    let n = word(mut r)
+    let nn = word(mut r)
+    let nq = word(mut r)
+    let pn = word(mut r)
+    let pe = word(mut r)
+    let states: Vec<Vec<u64>> = []
+    let steps: Vec<Vec<u64>> = []
+    let model = Rows { roots, offsets: [0u64], targets: [] }
+    for i in 0u64..n {
+        states.push(row(mut r))
+        let many = word(mut r)
+        for j in 0u64..many {
+            model.targets.push(word(mut r))
+            steps.push(row(mut r))
+        }
+        model.offsets.push(model.targets.len())
+    }
+    let spec = verify.spec<Rows,u64,u64>(move model)
+    let g = sanguine.explore(spec, sanguine.Limits {})
+    if !g.complete || g.states.len() != n || g.roots != roots || g.targets.len() != steps.len() { return [] }
+    for i in 0u64..n {
+        if g.states[i] != i || g.offsets[i] != spec.model.offsets[i] { return [] }
+    }
+    for e in 0u64..steps.len() {
+        if g.actions[e] != e || g.targets[e] != spec.model.targets[e] { return [] }
+    }
+    let nodes: Vec<Node> = []
+    for i in 0u64..nn {
+        let op = word(mut r)
+        let a = word(mut r)
+        let b = word(mut r)
+        nodes.push(Node { op, a, b })
+    }
+    let lines: Vec<str> = []
+    for i in 0u64..nq {
+        let kind = word(mut r)
+        let root = word(mut r)
+        let nr = word(mut r)
+        let weak: Vec<Vec<bool>> = []
+        let strong: Vec<Vec<bool>> = []
+        for j in 0u64..nr {
+            let id = word(mut r)
+            if word(mut r) == 1 { strong.push(column(steps, id)) }
+            else { weak.push(column(steps, id)) }
+        }
+        if kind < 3 { lines.push(render(direct(g, kind, tlc, column(states, root)))) }
+        else { lines.push(render(temporal(g, tlc, nodes, states, steps, root, kind, move weak, move strong, pn, pe))) }
+    }
+    if r.pos != r.data.len() { return [] }
+    lines
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let source = std.sys.Fs.read_text(args[0])?
+        let r = Input { data: [] }
+        for line in source.lines() {
+            if line != "" { r.data.push(std.num.parse_u64(line)?) }
+        }
+        let output = process(mut r)
+        for i in 0u64..output.len() {
+            let line = output[i]
+            std.sys.Stdio.write_out("$line\n")?
+        }
+    }
+}
