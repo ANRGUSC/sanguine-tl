@@ -48,3 +48,7 @@ The [benchmark](bench/README.md) checks trees through one million states. It rec
 | Standalone Rust control | 167.772 ms | 114,492 KiB |
 
 These measurements include startup, checks and teardown. The Rust control is a separate implementation. Blood verify performs fewer checks. This synthetic result establishes feasibility on one runner. Comparison with Stateright-TL on protocol workloads remains open.
+
+## Temporal verification roadmap
+
+Work on nested CTL, fair cycle detection and general LTL is tracked in the [project pull requests](https://github.com/ANRGUSC/sanguine-tl/pulls). The initial explorer is the baseline for a direct comparison against Stateright-TL.
