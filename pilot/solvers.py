@@ -103,7 +103,10 @@ def manyan(model: Model, run):
             raise ValueError('invalid ITF length')
         if any(s['#meta']['index'] != j for j, s in enumerate(steps)):
             raise ValueError('invalid ITF indices')
-        actions = [int(s['input']['#bigint']) for s in steps]
+        words = [s['input']['#bigint'] for s in steps]
+        if any(type(w) is not str or not re.fullmatch(r'[0-9]+', w) for w in words):
+            raise ValueError('invalid ITF integer')
+        actions = list(map(int, words))
         if actions[0] != 0:
             raise ValueError('invalid ITF root')
         return actions[1:]

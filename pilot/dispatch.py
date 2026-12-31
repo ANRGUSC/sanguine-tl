@@ -16,9 +16,7 @@ def order(name, choices, depth):
                          (name == 'ring' and depth >= 4 and choices >= 12))
     if not wide:
         return ('bfs', 'manyan', 'z3'), 'short horizon or small input domain'
-    if name == 'ring':
-        return ('z3', 'manyan', 'bfs'), 'bounded FIFO history'
-    return ('manyan', 'z3', 'bfs'), 'wide numeric input'
+    return ('probe', 'manyan', 'z3', 'bfs'), 'wide domain or growing FIFO history'
 
 
 def check(model, choices, depth, fault=False, backend='auto', timeout=10.0):
@@ -64,7 +62,16 @@ def check(model, choices, depth, fault=False, backend='auto', timeout=10.0):
         info = dict(backend=engine, calls=[])
         attempts.append(info)
         try:
-            if engine == 'bfs':
+            if engine == 'probe':
+                # All supported models use choices only to bound inputs.
+                # A smaller alphabet can refute, never certify, the full query.
+                limited = [model, str(int(fault)), str(min(8, choices)), str(min(4, depth)), 'bfs']
+                response = run('compact', limited).stdout.split()
+                if response[:1] != ['violation']:
+                    info['status'] = 'no witness'
+                    continue
+                path = list(map(int, response[1:]))
+            elif engine == 'bfs':
                 response = native('bfs').split()
                 if response == ['safe_through']:
                     path = None
@@ -88,7 +95,7 @@ def check(model, choices, depth, fault=False, backend='auto', timeout=10.0):
                 path = short
             if time.monotonic() > deadline:
                 raise TimeoutError('deadline')
-            return result('safe_through' if path is None else 'violation', engine, path or [])
+            return result('safe_through' if path is None else 'violation', 'bfs' if engine == 'probe' else engine, path or [])
         except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.TimeoutExpired) as exc:
             info['error'] = str(exc)[:300]
     return result('unknown', None, [])

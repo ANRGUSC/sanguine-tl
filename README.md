@@ -118,3 +118,13 @@ The separate [comparison branch](https://github.com/ANRGUSC/sanguine-tl/tree/148
 | Ring | 1,000,000 | 487.70 | 145.55 | 263,504 | 138,984 |
 
 SRTL stores outgoing vectors per state. Sanguine-TL packs edges into contiguous arrays. Storage, allocation, hashing, checks and compiler behavior all differ. This experiment cannot attribute the timing difference to any one factor. The temporal experiment above measures a separate workload.
+
+## Experimental dispatch
+
+The [compact safety experiment](pilot/README.md) generates Blood search
+and solver queries from one definition. It is opt-in and limited to three
+bounded component families. The ordinary graph checker retains its native
+API. On a complete graph with no fairness, G of a single state atom uses
+a reachable-state scan and builds a replayable lasso if the atom fails.
+This case allocates no product, so product limits do not apply. General
+LTL and fair paths continue through the full temporal checker.

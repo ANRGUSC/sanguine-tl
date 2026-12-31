@@ -47,3 +47,12 @@ for node 0, crashes and recovers, then votes for node 2 in the same term.
 The model uses unit storage and starts without a remembered vote. This
 is a property of the example's recovery model. It does not establish a
 failure of Raft with durable term and vote storage.
+
+Graphs with at least 10,000 states also run the matched native comparison.
+One warmup precedes three recorded samples. Both engines build the same
+integer table and check AG safe and G safe in that order. The combined
+time is the median of the three per-trial sums. File parsing, protocol
+execution, formula construction and extra witness checks are excluded.
+The Blood G atom scan uses reachability already established by exploration.
+Do not extrapolate that ratio to general LTL or compare it with the cost of
+an optimized direct invariant scan in another system.

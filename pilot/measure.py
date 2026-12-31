@@ -13,6 +13,8 @@ PIN = "4795efe1ca94afbdf5d173bcadcd386b3ed30c96"
 CASES = (
     ("raft", 64, 4), ("raft", 4096, 1), ("raft", 4096, 4),
     ("reno", 64, 4), ("reno", 1024, 4), ("ring", 4, 5), ("ring", 16, 5),
+    # Additional configurations fixed after the first ten cases.
+    ("raft", 2048, 3), ("reno", 2048, 3), ("ring", 12, 5),
 )
 MUTANTS = (("raft", 4096, 4), ("reno", 1024, 4), ("ring", 16, 5))
 ENGINES = ("bfs", "manyan", "z3", "auto")

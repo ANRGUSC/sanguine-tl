@@ -29,10 +29,10 @@ class Safety(unittest.TestCase):
 
     @patch('dispatch.subprocess.run')
     def test_missing_solvers_fall_back(self, run):
-        run.side_effect = [FileNotFoundError(), FileNotFoundError(), reply('safe_through')]
+        run.side_effect = [reply("safe_through"), FileNotFoundError(), FileNotFoundError(), reply('safe_through')]
         result = check('raft', 4096, 4)
         self.assertEqual(result['backend'], 'bfs')
-        self.assertEqual(len(result['attempts']), 3)
+        self.assertEqual(len(result['attempts']), 4)
 
     @patch('dispatch.subprocess.run', side_effect=FileNotFoundError())
     def test_all_missing(self, run):
@@ -62,3 +62,12 @@ class Safety(unittest.TestCase):
                 self.assertIn(f'(distinct s3_{k} ', input)
             return reply('unsat')
         self.assertIsNone(z3(build('raft', 8, 4, False), solve))
+
+    @patch('dispatch.subprocess.run')
+    def test_probe_never_certifies(self, run):
+        run.side_effect = [reply('safe_through'), FileNotFoundError(), FileNotFoundError(), reply('unknown')]
+        self.assertEqual(check('ring', 16, 5)['verdict'], 'unknown')
+        run.side_effect = [reply('violation 4'), reply('violation 4')]
+        found = check('raft', 4096, 4, True)
+        self.assertEqual(found['inputs'], [4])
+        self.assertEqual(run.call_args.args[0][3:6], ['4096','4','replay'])
