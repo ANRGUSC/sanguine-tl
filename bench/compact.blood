@@ -1,62 +1,232 @@
 namespace bench.compact
 
-// Numeric, postfix transition terms. All variables on the RHS refer to
-// the old state. Comparisons return 0 or 1. Input is the log index.
-fn program(fault: u64) -> Vec<str> {
+// Total, bounded component models matching stateright-tl's symbolic
+// workloads (4795efe1). The emitter and concrete execution paths are
+// independent. Fields refer to the old state throughout each update.
+// Lines: initial words, one postfix update per word, bad-state predicate.
+@derive(Copy, Eq)
+enum Family { Raft, Reno, Ring }
+
+fn raft_code(fault: u64) -> Vec<str> {
     let advance = "s0 i lt"
     let matched = "$advance i s0 pick"
     let next = "s1 i 1 add lt i 1 add s1 pick"
     let pause = "$advance $fault s2 pick"
-    // Check both maxima, the advance flag and the pause bit independently.
     let a = "$matched i s0 lt s0 i pick eq"
     let b = "$next i 1 add s1 lt s1 i 1 add pick eq"
     let c = "$advance $matched s0 eq 0 eq eq"
     let d = "$pause s2 $advance 0 eq 1 0 pick 0 pick eq"
     let valid = "$d $c $b $a 1 0 pick 0 pick 0 pick 0 pick"
-    ["3 5 1 0", matched, next, pause, "$valid 0 eq"]
+    ["3 5 1 0", matched, next, pause, "$valid 0 eq", "s3"]
 }
 
-// Independent concrete transition check for witnesses. No graph construction.
-fn replay(fault: u64, choices: u64, actions: Vec<u64>) -> bool {
-    let matched = 3u64
-    let next = 5u64
-    let paused = true
-    for i in actions {
-        if i >= choices { return false }
-        let old = matched
-        let previous = next
-        let was_paused = paused
-        let advance = i > matched
-        if advance { matched = i; paused = fault == 1 }
-        if i + 1 > next { next = i + 1 }
-        if matched != (if i < old { old } else { i }) ||
-            next != (if i + 1 < previous { previous } else { i + 1 }) ||
-            advance != (matched != old) || paused != (was_paused && !advance) { return true }
+fn reno_code(fault: u64) -> Vec<str> {
+    let timeout = "i 2 mod"
+    let half = "i 2 div 512 mul"
+    let cut = "$half 2048 lt 2048 $half pick"
+    let window = "$cut 65536 lt $cut 65536 pick 3072 add"
+    let cw = "$timeout 1024 s2 s0 $window pick pick"
+    let prior = if fault == 1 { "0" } else { "s1" }
+    let th = "$timeout s3 $prior $cut pick s2 s1 $cut pick pick"
+    let fast = "$timeout 0 eq"
+    let rto = "$timeout 1 s3 pick"
+    let repeat_ok = "s3 $th s1 eq 1 pick"
+    let timeout_ok = "$repeat_ok $fast 0 eq $rto $cw 1024 eq 1 0 pick 0 pick 0 pick 0 pick"
+    let unchanged = "$rto s3 eq $fast s2 eq $th s1 eq $cw s0 eq 1 0 pick 0 pick 0 pick 0 pick"
+    let loss_ok = "s2 $unchanged 1 pick $fast 1 0 pick 0 pick"
+    let valid = "$timeout $timeout_ok $loss_ok pick $cw 1024 lt 0 eq $th 2048 lt 0 eq 1 0 pick 0 pick 0 pick"
+    ["2048 1048576 0 0 0", cw, th, fast, rto, "$valid 0 eq", "s4"]
+}
+
+fn ring_code(fault: u64) -> Vec<str> {
+    let advance = "s0 1 add 4 mod"
+    let read = if fault == 1 { "s0 3 eq 1 $advance pick" } else { advance }
+    let slot = "$read 3 add 4 mod"
+    let head = "s0 2 eq s3 s0 1 eq s2 s0 0 eq s1 s4 pick pick pick"
+    ["0 0 0 0 0 0 0 0 0", read, "$slot 0 eq i s1 pick", "$slot 1 eq i s2 pick",
+     "$slot 2 eq i s3 pick", "$slot 3 eq i s4 pick", "s6", "s7", "s8", "i", "$head s5 eq 0 eq"]
+}
+
+fn program(model: Family, fault: u64) -> Vec<str> {
+    match model {
+        .Raft => raft_code(fault),
+        .Reno => reno_code(fault),
+        .Ring => ring_code(fault),
     }
-    false
+}
+
+// Compact fixed-sized keys. Neither BFS depth nor history is part of the key.
+@derive(Copy, Eq, Hash)
+struct Words {
+    a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0,
+    f: u64 = 0, g: u64 = 0, h: u64 = 0, j: u64 = 0,
+}
+
+fn initial(model: Family) -> Words {
+    match model {
+        .Raft => Words { a: 3, b: 5, c: 1 },
+        .Reno => Words { a: 2048, b: 1048576 },
+        .Ring => Words {},
+    }
+}
+
+fn raft_step(s: Words, fault: u64, i: u64) -> Words {
+    let t = s
+    let advance = i > s.a
+    if advance { t.a = i; t.c = fault }
+    if i + 1 > t.b { t.b = i + 1 }
+    if t.a != (if i < s.a { s.a } else { i }) ||
+       t.b != (if i + 1 < s.b { s.b } else { i + 1 }) ||
+       advance != (t.a != s.a) || (t.c != 0) != (s.c != 0 && !advance) {
+        t.d = 1
+    } else { t.d = 0 }
+    t
+}
+
+fn reno_step(s: Words, fault: u64, i: u64) -> Words {
+    let t = s
+    let cut = (i / 2) * 512
+    if cut < 2048 { cut = 2048 }
+    if i % 2 == 1 {
+        t.a = 1024
+        if s.d == 0 { t.b = cut } else if fault == 1 { t.b = 0 }
+        t.c = 0
+        t.d = 1
+    } else {
+        if s.c == 0 {
+            t.b = cut
+            t.a = (if cut < 65536 { cut } else { 65536u64 }) + 3072
+        }
+        t.c = 1
+    }
+    let unchanged = t.a == s.a && t.b == s.b && t.c == s.c && t.d == s.d
+    let valid = if i % 2 == 1 {
+        t.a == 1024 && t.d == 1 && t.c == 0 && (s.d == 0 || s.b == t.b)
+    } else {
+        t.c == 1 && (s.c == 0 || unchanged)
+    }
+    t.e = if valid && t.b >= 2048 && t.a >= 1024 { 0u64 } else { 1u64 }
+    t
+}
+
+fn ring_step(s: Words, fault: u64, i: u64) -> Words {
+    let t = s
+    t.a = (s.a + 1) % 4
+    if fault == 1 && s.a == 3 { t.a = 1 }
+    let write_at = (t.a + 3) % 4
+    if write_at == 0 { t.b = i }
+    if write_at == 1 { t.c = i }
+    if write_at == 2 { t.d = i }
+    if write_at == 3 { t.e = i }
+    t.f = s.g
+    t.g = s.h
+    t.h = s.j
+    t.j = i
+    t
+}
+
+fn transition(model: Family, fault: u64, s: Words, i: u64) -> Words {
+    match model {
+        .Raft => raft_step(s, fault, i),
+        .Reno => reno_step(s, fault, i),
+        .Ring => ring_step(s, fault, i),
+    }
+}
+
+fn bad(model: Family, s: Words) -> bool {
+    if model == Family.Raft { return s.d != 0 }
+    if model == Family.Reno { return s.e != 0 }
+    let value = s.b
+    if s.a == 1 { value = s.c }
+    if s.a == 2 { value = s.d }
+    if s.a == 3 { value = s.e }
+    value != s.f
+}
+
+fn witness(inputs: Vec<u64>) -> str {
+    let fields: Vec<str> = ["violation"]
+    for i in inputs { fields.push(std.text.show(i)) }
+    std.text.join(fields, " ")
+}
+
+fn replay(model: Family, fault: u64, choices: u64, depth: u64, actions: Vec<u64>) -> str {
+    if actions.len() > depth { return "unknown" }
+    for i in actions { if i >= choices { return "unknown" } }
+    let s = initial(model)
+    let prefix: Vec<u64> = []
+    if bad(model, s) { return witness(prefix) }
+    for i in actions {
+        s = transition(model, fault, s, i)
+        prefix.push(i)
+        if bad(model, s) { return witness(prefix) }
+    }
+    "unknown"
+}
+
+fn bfs(model: Family, fault: u64, choices: u64, depth: u64, limit: u64) -> str {
+    let start = initial(model)
+    if limit == 0 { return "unknown" }
+    if bad(model, start) { return "violation" }
+    let seen = std.Map.new<Words, u64>()
+    seen.insert(start, 0)
+    let queue: Vec<Words> = [start]
+    let parents: Vec<u64> = [0]
+    let actions: Vec<u64> = [0]
+    let head = 0u64
+    for level in 0u64..depth {
+        let end = queue.len()
+        if head == end { break }
+        while head < end {
+            let s = queue[head]
+            for i in 0u64..choices {
+                let t = transition(model, fault, s, i)
+                if bad(model, t) {
+                    let inputs: Vec<u64> = [i]
+                    let cur = head
+                    while cur > 0 {
+                        inputs.push(actions[cur])
+                        cur = parents[cur]
+                    }
+                    inputs.reverse()
+                    return replay(model, fault, choices, depth, inputs)
+                }
+                if level + 1 == depth || seen.contains(t) { continue }
+                if queue.len() >= limit { return "unknown" }
+                seen.insert(t, queue.len())
+                queue.push(t)
+                parents.push(head)
+                actions.push(i)
+            }
+            head = head + 1
+        }
+    }
+    "safe_through"
+}
+
+fn run(args: Vec<str>) -> str fails { std.Malformed, std.Overflow } {
+    if args.len() < 5 { return "unknown" }
+    let model = Family.Raft
+    if args[0] == "reno" { model = Family.Reno }
+    else if args[0] == "ring" { model = Family.Ring }
+    else if args[0] != "raft" { return "unknown" }
+    let fault = std.num.parse_u64(args[1])?
+    let choices = std.num.parse_u64(args[2])?
+    let depth = std.num.parse_u64(args[3])?
+    if fault > 1 || choices == 0 || choices > 4096 || depth > 256 { return "unknown" }
+    if args[4] == "replay" {
+        let actions: Vec<u64> = []
+        for j in 5u64..args.len() { actions.push(std.num.parse_u64(args[j])?) }
+        return replay(model, fault, choices, depth, actions)
+    }
+    if args.len() != 5 { return "unknown" }
+    if args[4] == "emit" { return std.text.join(program(model, fault), "\n") }
+    if args[4] == "bfs" { return bfs(model, fault, choices, depth, 500000) }
+    "unknown"
 }
 
 pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
     provide { std.sys.Host } {
-        let args = std.os.args()
-        if args.len() < 2 { return }
-        let fault = std.num.parse_u64(args[0])?
-        let choices = std.num.parse_u64(args[1])?
-        if fault > 1 || choices == 0 || choices > 4096 { return }
-        if args.len() == 2 {
-            let code = program(fault)
-            for j in 0u64..code.len() {
-                let line = code[j]
-                std.sys.Stdio.write_out("$line\n")?
-            }
-        } else {
-            let actions: Vec<u64> = []
-            for j in 2u64..args.len() {
-                let i = std.num.parse_u64(args[j])?
-                if i >= choices { return }
-                actions.push(i)
-            }
-            if replay(fault, choices, actions) { std.sys.Stdio.write_out("violation\n")? }
-        }
+        let result = run(std.os.args())?
+        std.sys.Stdio.write_out("$result\n")?
     }
 }
