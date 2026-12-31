@@ -1,0 +1,7 @@
+Package {
+    name: "bench"
+    deps: [
+        Dep { name: "sanguine" }
+        Dep { name: "verify", source: .Blood }
+    ]
+}

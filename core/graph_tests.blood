@@ -1,0 +1,81 @@
+namespace sanguine
+
+@derive(Copy)
+struct Routes {
+    empty: bool = false
+    shortcut: bool = true
+    bad: bool = false
+    omit: bool = false
+    redirect: bool = false
+}
+
+impl verify.Model<u64, u64> for Routes {
+    fn init(m: Self, mut out: Vec<u64>) {
+        if !m.empty {
+            out.push(0)
+            out.push(0)
+            if m.shortcut { out.push(10) }
+        }
+    }
+
+    fn actions(m: Self, s: u64, mut out: Vec<u64>) {
+        out.push(9)
+        if !m.omit || s != 2 { out.push(0) }
+        if s == 0 { out.push(1) }
+    }
+
+    fn step(m: Self, s: u64, a: u64) -> Option<u64> {
+        if a == 9 { return .None }
+        if s == 10 { return .Some(2) }
+        if s == 3 { return .Some(3) }
+        if m.redirect && s == 2 { return .Some(1) }
+        .Some(s + 1)
+    }
+
+    fn check(m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if m.bad && s == 3 {
+            broken.push(verify.FailureId.invariant("routes", .Custom("end")))
+        }
+    }
+}
+
+test "BFS preserves parallel actions, deduplicates roots and selects a shortest path" {
+    let spec = verify.spec<Routes, u64, u64>(Routes { bad: true })
+    let g = explore(spec, Limits { states: 5, edges: 6, depth: 2 })
+    assert g.complete && g.roots == 2 && g.depth == 2
+    assert g.states.len() == 5 && g.targets.len() == 6 && g.actions.len() == 6
+    assert g.offsets.len() == 6 && g.offsets[1] == 2 && g.offsets[5] == 6
+    assert g.actions[0] == 0 && g.actions[1] == 1 && g.targets[0] == g.targets[1]
+    let a = invariant(spec, g)
+    assert a.verdict == Verdict.Violated && a.state == 4
+    let w = reach(g, 3u64)
+    assert w.verdict == Verdict.Witness && w.state == a.state
+    assert reach(g, 8u64).verdict == Verdict.Unreachable
+    let ids = path(g, a.state)
+    assert ids.len() == 3
+    assert g.states[ids[0]] == 10 && g.states[ids[1]] == 2 && g.states[ids[2]] == 3
+    assert replay(spec, g, a.state)
+    assert replay(spec, g, 0)
+    assert !replay(spec, g, 5)
+    assert !replay(verify.spec<Routes, u64, u64>(Routes { shortcut: false }), g, a.state)
+    assert !replay(verify.spec<Routes, u64, u64>(Routes { omit: true }), g, a.state)
+    assert !replay(verify.spec<Routes, u64, u64>(Routes { redirect: true }), g, a.state)
+}
+
+test "safe model and partial graphs" {
+    let spec = verify.spec<Routes, u64, u64>(Routes {})
+    let all = explore(spec, Limits {})
+    assert invariant(spec, all).verdict == Verdict.Verified
+    for cap in [Limits { states: 1 }, Limits { states: 4 }, Limits { edges: 5 }, Limits { depth: 1 }] {
+        let g = explore(spec, cap)
+        assert !g.complete
+        assert g.offsets.len() == g.states.len() + 1
+        assert g.offsets[g.states.len()] == g.targets.len() && g.targets.len() == g.actions.len()
+        assert reach(g, 0u64).verdict == Verdict.Inconclusive
+        assert invariant(spec, g).verdict == Verdict.Inconclusive
+    }
+    let none = verify.spec<Routes, u64, u64>(Routes { empty: true })
+    let g = explore(none, Limits {})
+    assert !g.complete && g.states.len() == 0 && g.offsets.len() == 1
+    assert invariant(none, g).verdict == Verdict.Inconclusive
+}

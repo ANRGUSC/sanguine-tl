@@ -1,0 +1,71 @@
+namespace checks
+
+@derive(Copy)
+struct Relation { mask: u64 }
+
+fn edge(mask: u64, from: u64, to: u64) -> bool {
+    let bits = mask
+    for _ in 0u64..(3u64 * from + to) { bits = bits / 2 }
+    bits % 2 == 1
+}
+
+impl verify.Model<u64, u64> for Relation {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, _s: u64, mut out: Vec<u64>) {
+        out.push(0)
+        out.push(1)
+        out.push(2)
+    }
+    fn step(m: Self, s: u64, a: u64) -> Option<u64> {
+        if edge(m.mask, s, a) { .Some(a) } else { .None }
+    }
+    fn check(_m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if s == 2 { broken.push(verify.FailureId.invariant("relation", .Custom("two"))) }
+    }
+}
+
+// With three vertices every reachable vertex has a simple path of length <= 2.
+test "all 512 directed relations with initial vertex zero" {
+    for mask in 0u64..512u64 {
+        let spec = verify.spec<Relation, u64, u64>(Relation { mask })
+        let g = sanguine.explore(spec, sanguine.Limits {})
+        assert g.complete
+        let native = spec.try_explore(.{})
+        let count = 0u64
+        for v in 0u64..3u64 {
+            let answer = sanguine.reach(g, v)
+            let direct = edge(mask, 0, v)
+            let two = v != 0 && edge(mask, 0, 3 - v) && edge(mask, 3 - v, v)
+            if v == 0 || direct || two {
+                count = count + 1
+                assert answer.verdict == sanguine.Verdict.Witness
+                assert sanguine.replay(spec, g, answer.state)
+                let length = if v == 0 { 1u64 } else if direct { 2u64 } else { 3u64 }
+                assert sanguine.path(g, answer.state).len() == length
+            } else {
+                assert answer.verdict == sanguine.Verdict.Unreachable
+            }
+        }
+        assert g.states.len() == count
+        let result = sanguine.invariant(spec, g)
+        if edge(mask, 0, 2) || (edge(mask, 0, 1) && edge(mask, 1, 2)) {
+            assert result.verdict == sanguine.Verdict.Violated
+            assert native.verdict is .Violated { .. }
+            assert g.states[result.state] == 2
+        } else {
+            assert result.verdict == sanguine.Verdict.Verified
+            assert native.verdict is .Proved { .. }
+        }
+        for i in 0u64..count {
+            let e = g.offsets[i]
+            for a in 0u64..3u64 {
+                if edge(mask, g.states[i], a) {
+                    assert e < g.offsets[i + 1]
+                    assert g.actions[e] == a && g.states[g.targets[e]] == a
+                    e = e + 1
+                }
+            }
+            assert e == g.offsets[i + 1]
+        }
+    }
+}

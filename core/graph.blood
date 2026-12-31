@@ -1,0 +1,177 @@
+namespace sanguine
+
+/// A zero limit disables that bound. Depth counts shortest paths from any root.
+@derive(Copy)
+pub struct Limits {
+    states: u64 = 0
+    edges: u64 = 0
+    depth: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Verdict { Verified, Violated, Witness, Unreachable, Inconclusive }
+
+/// Only Witness and Violated carry a meaningful state ID.
+@derive(Copy)
+pub struct Answer { verdict: Verdict, state: u64 = 0 }
+
+/// Treat this snapshot as immutable. IDs are BFS admission indices. Initial
+/// states are the first roots entries. Edges of i occupy offsets[i] up to
+/// (excluding) offsets[i+1] in targets and actions. No synthetic stutters.
+/// A partial snapshot can contain truncated rows and unexpanded states.
+pub struct Graph<S, A> {
+    states: Vec<S>,
+    offsets: Vec<u64>,
+    targets: Vec<u64>,
+    actions: Vec<A>,
+    roots: u64,
+    depth: u64,
+    complete: bool,
+    priv parents: Vec<u64>,
+    priv incoming: Vec<u64>,
+    priv slots: Vec<u64>,
+}
+
+/// Explore all enabled actions once per distinct state, including parallel
+/// edges. An empty initial set or an exhausted budget precludes a verdict.
+pub fn explore<M: verify.Model<S, A>, S: std.Clone + std.Eq + std.Hash, A: std.Clone>(
+    spec: verify.Spec<M, S, A, verify.Exact<M, S>>, limits: Limits,
+) -> Graph<S, A> {
+    let g: Graph<S, A> = Graph {
+        states: [], offsets: [0u64], targets: [], actions: [],
+        roots: 0, depth: 0, complete: true,
+        parents: [], incoming: [], slots: [],
+    }
+    let seen = std.Map.new<S, u64>()
+    let init: Vec<S> = []
+    verify.Model.init(spec.model, mut init)
+    if init.len() == 0 { g.complete = false }
+    for i in 0..init.len() {
+        if seen.contains(init[i]) { continue }
+        if limits.states != 0 && g.roots >= limits.states {
+            g.complete = false
+            break
+        }
+        seen.insert(init[i].clone(), g.roots)
+        g.states.push(init[i].clone())
+        g.parents.push(g.roots)
+        g.incoming.push(0)
+        g.slots.push(0)
+        g.roots = g.roots + 1
+    }
+
+    let head: u64 = 0
+    let layer_end: u64 = g.roots
+    let level: u64 = 0
+    let acts: Vec<A> = []
+    while g.complete && head < g.states.len() {
+        if head == layer_end {
+            level = level + 1
+            layer_end = g.states.len()
+        }
+        acts.clear()
+        verify.Model.actions(spec.model, g.states[head], mut acts)
+        for j in 0..acts.len() {
+            if verify.Model.step(spec.model, g.states[head], acts[j]) is Option.Some(next_state) {
+                if limits.edges != 0 && g.targets.len() >= limits.edges {
+                    g.complete = false
+                    break
+                }
+                if seen.get_cloned(next_state) is Option.Some(id) {
+                    g.targets.push(id)
+                } else {
+                    if (limits.depth != 0 && level >= limits.depth) ||
+                       (limits.states != 0 && g.states.len() >= limits.states) {
+                        g.complete = false
+                        break
+                    }
+                    let fresh = g.states.len()
+                    seen.insert(next_state.clone(), fresh)
+                    g.states.push(next_state)
+                    g.parents.push(head)
+                    g.incoming.push(g.targets.len())
+                    g.slots.push(j)
+                    g.depth = level + 1
+                    g.targets.push(fresh)
+                }
+                g.actions.push(acts[j].clone())
+            }
+        }
+        g.offsets.push(g.targets.len())
+        head = head + 1
+    }
+    while g.offsets.len() <= g.states.len() { g.offsets.push(g.targets.len()) }
+    g
+}
+
+/// Exact target-state reachability. A witness identifies a shortest path.
+pub fn reach<S: std.Eq, A>(g: Graph<S, A>, target: S) -> Answer {
+    if !g.complete { return Answer { verdict: .Inconclusive } }
+    for i in 0..g.states.len() {
+        if std.Eq.eq(g.states[i], target) { return Answer { verdict: .Witness, state: i } }
+    }
+    Answer { verdict: .Unreachable }
+}
+
+/// Use the same spec as for explore. Checks the conjunction of the model's
+/// invariants in BFS order, with no calls to actions or step.
+pub fn invariant<M: verify.Model<S, A>, S, A>(
+    spec: verify.Spec<M, S, A, verify.Exact<M, S>>, g: Graph<S, A>,
+) -> Answer {
+    if !g.complete { return Answer { verdict: .Inconclusive } }
+    let broken: Vec<verify.FailureId> = []
+    for i in 0..g.states.len() {
+        broken.clear()
+        verify.Model.check(spec.model, g.states[i], mut broken)
+        if broken.len() != 0 { return Answer { verdict: .Violated, state: i } }
+    }
+    Answer { verdict: .Verified }
+}
+
+/// State IDs from a root to the given state, inclusive. Empty for invalid ID.
+pub fn path<S, A>(g: Graph<S, A>, state: u64) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    if state >= g.states.len() || state >= g.parents.len() { return ids }
+    let cur = state
+    ids.push(cur)
+    while cur >= g.roots {
+        let parent = g.parents[cur]
+        if parent >= cur { return [] }
+        ids.push(parent)
+        cur = parent
+    }
+    ids.reverse()
+    ids
+}
+
+/// Replay the shortest stored path. This validates the execution only.
+/// Re-evaluate the predicate separately if the model changed.
+pub fn replay<M: verify.Model<S, A>, S: std.Eq, A: std.Eq>(
+    spec: verify.Spec<M, S, A, verify.Exact<M, S>>, g: Graph<S, A>, state: u64,
+) -> bool {
+    let ids = path(g, state)
+    if ids.len() == 0 { return false }
+    let init: Vec<S> = []
+    verify.Model.init(spec.model, mut init)
+    let found = false
+    for k in 0..init.len() {
+        if std.Eq.eq(init[k], g.states[ids[0]]) { found = true }
+    }
+    if !found { return false }
+    let acts: Vec<A> = []
+    for i in 1..ids.len() {
+        let prev = ids[i - 1]
+        let cur = ids[i]
+        let e = g.incoming[cur]
+        let j = g.slots[cur]
+        if e >= g.targets.len() || e >= g.actions.len() || g.targets[e] != cur { return false }
+        acts.clear()
+        verify.Model.actions(spec.model, g.states[prev], mut acts)
+        if j >= acts.len() || !std.Eq.eq(acts[j], g.actions[e]) { return false }
+        match verify.Model.step(spec.model, g.states[prev], acts[j]) {
+            Option.Some(s) => { if !std.Eq.eq(s, g.states[cur]) { return false } },
+            Option.None => return false,
+        }
+    }
+    true
+}
