@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import large
 
 PIN = "4795efe1ca94afbdf5d173bcadcd386b3ed30c96"
 ROOT = Path(__file__).resolve().parents[1]
@@ -115,6 +116,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         worker = tmp / "worker"
+        large.build(src, tmp)
         subprocess.run(["blood", "build", "--release", "--frozen", "wire.main",
                         "-o", worker], cwd=ROOT, check=True)
         subprocess.run(["cargo", "build", "--release", "--locked"], cwd=raft,
@@ -129,13 +131,18 @@ def main():
             if mode == "normal" and depth == 8:
                 require(len(g["native"]) == 9 and sum(g["bad"]) == 12, "depth-8 regression")
             results.append(check(worker, path.stem, g, tmp))
+            if len(g["edges"]) >= 10000:
+                results[-1]["matched"] = large.compare(path.stem, g, tmp)
             del g
         subprocess.run([sys.executable, consensus / "malachite/exports.py", tmp],
                        cwd=src, env=env, check=True)
         paths = sorted(tmp.glob("mal-*.json"))
         require(len(paths) == 12, "incomplete Malachite suite")
         for path in paths:
-            results.append(check(worker, path.stem, json.loads(path.read_text()), tmp))
+            g = json.loads(path.read_text())
+            results.append(check(worker, path.stem, g, tmp))
+            if len(g["edges"]) >= 10000:
+                results[-1]["matched"] = large.compare(path.stem, g, tmp)
     (ROOT / "pilot-field.json").write_text(json.dumps(dict(srtl=PIN, results=results), indent=2))
 
 
