@@ -1,0 +1,256 @@
+namespace sanguine
+
+/// CTL* with state atoms. Each child index precedes its parent. Quantifiers
+/// consume path formulas and produce state formulas. The root must be a state
+/// formula. Boolean operators apply to either kind of formula.
+@derive(Copy)
+pub enum StarNode {
+    Top, Bottom, Atom(u64), Not(u64),
+    And { left: u64, right: u64 }, Or { left: u64, right: u64 },
+    X(u64), F(u64), G(u64),
+    U { left: u64, right: u64 }, R { left: u64, right: u64 }, W { left: u64, right: u64 },
+    Exists(u64), Forall(u64),
+}
+
+/// Fairness rows refer to real graph edges. Every quantifier uses the same
+/// assumptions. Budgets apply per product, including per audit product.
+pub struct StarQuery {
+    formula: Vec<StarNode>,
+    atoms: Vec<Vec<bool>> = [],
+    weak: Vec<Vec<bool>> = [],
+    strong: Vec<Vec<bool>> = [],
+    max_nodes: u64 = 0,
+    max_edges: u64 = 0,
+    max_trials: u64 = 10000000,
+    audit: bool = false,
+}
+
+/// A violation identifies a failing initial state, not a linear refutation.
+/// NoFairRun retains the labels and fair-path feasibility for inspection.
+pub struct StarResult {
+    verdict: Verdict = .Inconclusive,
+    reason: LtlReason,
+    state: u64 = 0,
+    labels: Vec<bool> = [],
+    feasible: Vec<bool> = [],
+}
+
+priv struct StarRow {
+    reason: LtlReason,
+    labels: Vec<bool> = [],
+}
+
+// Start with an accepting closed walk. Every predecessor of the walk has
+// an accepting continuation, since the prefix does not affect acceptance.
+// The marked set is predecessor closed. A cycle intersecting it must lie
+// wholly within it. Require the next walk to visit an unmarked vertex.
+priv fn star_basins(roots: u64, pr: LtlProduct) -> StarRow {
+    let n = pr.offsets.len() - 1
+    let m = pr.targets.len()
+    let first = std.buf.filled<u64>(n, m)
+    let prev = std.buf.filled<u64>(m, m)
+    let src = std.buf.filled<u64>(m, 0)
+    for i in 0u64..n {
+        for e in pr.offsets[i]..pr.offsets[i + 1] {
+            let j = pr.targets[e]
+            src.set(e, i)
+            prev.set(e, first.get(j))
+            first.set(j, e)
+        }
+    }
+    let marked = std.buf.filled<bool>(n, false)
+    let queue: Vec<u64> = []
+    let found = 0u64
+    let rows = pr.required.clone()
+    while found < roots {
+        let fresh: Vec<bool> = []
+        for e in 0u64..m { fresh.push(!marked.get(pr.targets[e])) }
+        rows.push(move fresh)
+        let w = fair_cycle(roots, pr.offsets, pr.targets, rows, pr.enabled, pr.taken)
+        if !w.valid { return StarRow { reason: .Internal } }
+        if !w.found { break }
+        if !replay_fair_cycle(w, roots, pr.offsets, pr.targets, rows, pr.enabled, pr.taken) {
+            return StarRow { reason: .Internal }
+        }
+        rows.truncate(pr.required.len())
+        let s = pr.targets[w.cycle[0]]
+        if marked.get(s) { return StarRow { reason: .Internal } }
+        queue.clear()
+        queue.push(s)
+        marked.set(s, true)
+        let k = 0u64
+        while k < queue.len() {
+            let v = queue[k]
+            k = k + 1
+            if v < roots { found = found + 1 }
+            let e = first.get(v)
+            while e != m {
+                let u = src.get(e)
+                if !marked.get(u) {
+                    marked.set(u, true)
+                    queue.push(u)
+                }
+                e = prev.get(e)
+            }
+        }
+    }
+    let labels: Vec<bool> = []
+    for v in 0u64..roots { labels.push(marked.get(v)) }
+    StarRow { reason: .Decided, labels }
+}
+
+// The product accepts violations of the given linear formula, so existential
+// queries negate the path formula first. The audit never uses reverse basins.
+// It rebuilds a separate product at each local start and checks its lasso.
+// The two strategies share LTL recurrences, completion and SCC acceptance.
+priv fn star_accept(n: u64, m: u64, base: LtlEdges, q: LtlQuery, audit: bool) -> StarRow {
+    let layout = ltl_layout(q.formula)
+    if layout.combinations == 0 { return StarRow { reason: .Width } }
+    let pr = ltl_product(m, base, q, layout, 0, n)
+    if pr.reason != LtlReason.Decided { return StarRow { reason: pr.reason } }
+    let result = star_basins(n, pr)
+    if result.reason != LtlReason.Decided || !audit { return result }
+    for s in 0u64..n {
+        let a = ltl_product(m, base, q, layout, s, 1)
+        if a.reason != LtlReason.Decided { return StarRow { reason: a.reason } }
+        let w = fair_cycle(1, a.offsets, a.targets, a.required, a.enabled, a.taken)
+        if !w.valid || w.found != result.labels[s] { return StarRow { reason: .Internal } }
+        if w.found && !replay_fair_cycle(w, 1, a.offsets, a.targets, a.required, a.enabled, a.taken) {
+            return StarRow { reason: .Internal }
+        }
+    }
+    result
+}
+
+priv fn star_valid(node: StarNode, i: u64, count: u64) -> bool {
+    match node {
+        .Top => true, .Bottom => true, .Atom(a) => a < count,
+        .Not(a) => a < i, .X(a) => a < i, .F(a) => a < i, .G(a) => a < i,
+        .And { left, right } => left < i && right < i,
+        .Or { left, right } => left < i && right < i,
+        .U { left, right } => left < i && right < i,
+        .R { left, right } => left < i && right < i,
+        .W { left, right } => left < i && right < i,
+        .Exists(a) => a < i, .Forall(a) => a < i,
+    }
+}
+
+priv fn star_mark(node: StarNode, mut needed: buf<bool>) {
+    match node {
+        .Not(a) => { needed.set(a, true) },
+        .X(a) => { needed.set(a, true) },
+        .F(a) => { needed.set(a, true) },
+        .G(a) => { needed.set(a, true) },
+        .And { left, right } => { needed.set(left, true); needed.set(right, true) },
+        .Or { left, right } => { needed.set(left, true); needed.set(right, true) },
+        .U { left, right } => { needed.set(left, true); needed.set(right, true) },
+        .R { left, right } => { needed.set(left, true); needed.set(right, true) },
+        .W { left, right } => { needed.set(left, true); needed.set(right, true) },
+        _ => {},
+    }
+}
+
+// Keep the postorder indices stable. Unused path nodes must not introduce
+// additional temporal obligations into this particular product.
+priv fn star_path(q: StarQuery, rows: Vec<Vec<bool>>, target: u64, existential: bool) -> LtlQuery {
+    let needed = std.buf.filled<bool>(target + 1, false)
+    needed.set(target, true)
+    for k in 0u64..(target + 1) {
+        let i = target - k
+        if needed.get(i) && rows[i].len() == 0 { star_mark(q.formula[i], mut needed) }
+    }
+    let nodes: Vec<LtlNode> = []
+    let atoms: Vec<Vec<bool>> = []
+    for i in 0u64..(target + 1) {
+        if !needed.get(i) {
+            nodes.push(.Top)
+        } else if rows[i].len() != 0 {
+            nodes.push(.Atom(atoms.len()))
+            atoms.push(rows[i].clone())
+        } else {
+            let op: LtlNode = match q.formula[i] {
+                .Not(a) => .Not(a), .X(a) => .X(a), .F(a) => .F(a), .G(a) => .G(a),
+                .And { left, right } => .And { left, right },
+                .Or { left, right } => .Or { left, right },
+                .U { left, right } => .U { left, right },
+                .R { left, right } => .R { left, right },
+                .W { left, right } => .W { left, right },
+                _ => .Bottom,
+            }
+            nodes.push(op)
+        }
+    }
+    if existential { nodes.push(.Not(target)) }
+    LtlQuery { formula: move nodes, atoms: move atoms, max_nodes: q.max_nodes,
+               max_edges: q.max_edges, max_trials: q.max_trials }
+}
+
+/// Check the final state formula from every root. A feasible failure takes
+/// priority over a root that admits no fair continuation.
+pub fn ctl_star<S, A>(g: Graph<S, A>, tlc: bool, q: StarQuery) -> StarResult {
+    if !g.complete { return StarResult { reason: .Partial } }
+    let n = g.states.len()
+    let m = g.targets.len()
+    let len = q.formula.len()
+    if n == 0 || g.roots == 0 || len == 0 || !ltl_rows(q.atoms, n) ||
+       !ltl_rows(q.weak, m) || !ltl_rows(q.strong, m) { return StarResult { reason: .Invalid } }
+    for i in 0u64..len {
+        if !star_valid(q.formula[i], i, q.atoms.len()) { return StarResult { reason: .Invalid } }
+    }
+    let input = LtlQuery { formula: [.Bottom], weak: q.weak.clone(), strong: q.strong.clone(),
+                           max_nodes: q.max_nodes, max_edges: q.max_edges, max_trials: q.max_trials }
+    let base = ltl_complete(g, tlc, input)
+    let feasible: Vec<bool> = []
+    if q.weak.len() != 0 || q.strong.len() != 0 {
+        let live = star_accept(n, m, base, input, q.audit)
+        if live.reason != LtlReason.Decided { return StarResult { reason: live.reason } }
+        feasible = move live.labels
+    } else {
+        for i in 0u64..n { feasible.push(true) }
+    }
+    let rows: Vec<Vec<bool>> = []
+    for i in 0u64..len {
+        let row: Vec<bool> = []
+        let node = q.formula[i]
+        if node is .Exists(_) || node is .Forall(_) {
+            let target = match node { .Exists(a) => a, .Forall(a) => a, _ => 0u64 }
+            let existential = node is .Exists(_)
+            let linear = star_path(q, rows, target, existential)
+            let found = star_accept(n, m, base, linear, q.audit)
+            if found.reason != LtlReason.Decided { return StarResult { reason: found.reason } }
+            for s in 0u64..n { row.push(found.labels[s] == existential) }
+        } else {
+            match node {
+                .Top => { for s in 0u64..n { row.push(true) } },
+                .Bottom => { for s in 0u64..n { row.push(false) } },
+                .Atom(a) => { row = q.atoms[a].clone() },
+                .Not(a) => {
+                    for s in 0u64..rows[a].len() { row.push(!rows[a][s]) }
+                },
+                .And { left, right } => {
+                    if rows[left].len() != 0 && rows[right].len() != 0 {
+                        for s in 0u64..n { row.push(rows[left][s] && rows[right][s]) }
+                    }
+                },
+                .Or { left, right } => {
+                    if rows[left].len() != 0 && rows[right].len() != 0 {
+                        for s in 0u64..n { row.push(rows[left][s] || rows[right][s]) }
+                    }
+                },
+                _ => {},
+            }
+        }
+        rows.push(move row)
+    }
+    if rows[len - 1].len() == 0 { return StarResult { reason: .Invalid } }
+    let labels = rows[len - 1].clone()
+    let missing = false
+    for s in 0u64..g.roots {
+        if !feasible[s] { missing = true }
+        else if !labels[s] {
+            return StarResult { verdict: .Violated, reason: .Decided, state: s, labels, feasible }
+        }
+    }
+    if missing { return StarResult { reason: .NoFairRun, labels, feasible } }
+    StarResult { verdict: .Verified, reason: .Decided, labels, feasible }
+}
