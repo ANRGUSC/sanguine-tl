@@ -1,0 +1,127 @@
+namespace checks
+
+// Keep all three vertices even when the directed relation is disconnected.
+@derive(Copy)
+struct CrossGraph { mask: u64 }
+
+impl verify.Model<u64, u64> for CrossGraph {
+    fn init(_m: Self, mut out: Vec<u64>) {
+        for i in 0u64..3u64 { out.push(i) }
+    }
+    fn actions(_m: Self, _s: u64, mut out: Vec<u64>) {
+        for i in 0u64..3u64 { out.push(i) }
+    }
+    fn step(m: Self, s: u64, a: u64) -> Option<u64> {
+        if edge(m.mask, s, a) { .Some(a) } else { .None }
+    }
+}
+
+fn cross_bits(bits: u64) -> Vec<bool> {
+    [(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0]
+}
+
+// One representative of each of the five partitions of three vertices.
+fn partition_row(index: u64) -> Vec<u64> {
+    if index == 0 { return [7, 7, 7] }
+    if index == 1 { return [7, 7, 9] }
+    if index == 2 { return [7, 9, 7] }
+    if index == 3 { return [9, 7, 7] }
+    [7, 8, 9]
+}
+
+// Scan ordered pairs directly. For common knowledge a shortest path
+// in the union has at most two edges, so enumerate its middle vertex.
+fn pair_oracle(a: Vec<u64>, b: Vec<u64>, fact: Vec<bool>,
+               kind: sanguine.Knowledge) -> Vec<bool> {
+    let result: Vec<bool> = []
+    for i in 0u64..3u64 {
+        let knows = true
+        for j in 0u64..3u64 {
+            if fact[j] { continue }
+            let x = a[i] == a[j]
+            let y = b[i] == b[j]
+            let possible = match kind {
+                .Individual => x,
+                .Everyone => x || y,
+                .Distributed => x && y,
+                .Common => {
+                    let linked = false
+                    for k in 0u64..3u64 {
+                        if (a[i] == a[k] || b[i] == b[k]) &&
+                           (a[k] == a[j] || b[k] == b[j]) { linked = true }
+                    }
+                    linked
+                },
+            }
+            if possible { knows = false }
+        }
+        result.push(knows)
+    }
+    result
+}
+
+fn cross_matches(answer: sanguine.CtlResult, expected: Vec<bool>) -> bool {
+    if answer.labels.len() != 3 { return false }
+    let first = 3u64
+    for i in 0u64..3u64 {
+        if answer.labels[i] != expected[i] { return false }
+        if !expected[i] && first == 3 { first = i }
+    }
+    if first == 3 { return answer.verdict == sanguine.Verdict.Verified }
+    answer.verdict == sanguine.Verdict.Violated && answer.state == first
+}
+
+test "knowledge matches an independent pair oracle on ordered partition pairs" {
+    let spec = verify.spec<CrossGraph, u64, u64>(CrossGraph { mask: 0 })
+    let g = sanguine.explore(spec, sanguine.Limits {})
+    assert g.complete && g.roots == 3
+    for a in 0u64..5u64 {
+        for b in 0u64..5u64 {
+            // Skip agent 1, who cannot distinguish any states.
+            let obs: Vec<Vec<u64>> = [partition_row(b), [0, 0, 0], partition_row(a)]
+            for mask in 0u64..8u64 {
+                let fact = cross_bits(mask)
+                let one = sanguine.knowledge(g, obs, [2], .Individual, fact)
+                assert cross_matches(one, pair_oracle(obs[2], obs[0], fact, .Individual))
+                let kinds: Vec<sanguine.Knowledge> = [.Everyone, .Distributed, .Common]
+                for k in 0..kinds.len() {
+                    let answer = sanguine.knowledge(g, obs, [2, 0], kinds[k], fact)
+                    assert cross_matches(answer, pair_oracle(obs[2], obs[0], fact, kinds[k]))
+                }
+            }
+        }
+    }
+}
+
+fn cross_ctl(g: sanguine.Graph<u64, u64>, tlc: bool, atoms: Vec<Vec<bool>>,
+             nodes: Vec<sanguine.CtlNode>) -> bool {
+    let reference = sanguine.ctl(g, tlc, atoms, nodes)
+    let symbolic = sanguine.symbolic_ctl(g, tlc, atoms, nodes, 0)
+    reference.labels.len() == 3 && reference.verdict == symbolic.verdict &&
+        cross_matches(symbolic, reference.labels)
+}
+
+test "symbolic and explicit CTL agree on every three-state relation and goal set" {
+    for mask in 0u64..512u64 {
+        let spec = verify.spec<CrossGraph, u64, u64>(CrossGraph { mask })
+        let g = sanguine.explore(spec, sanguine.Limits {})
+        assert g.complete && g.roots == 3
+        for tlc in [false, true] {
+            for goal in 0u64..8u64 {
+                // Vary the until guard with the relation, independently of the goal.
+                let atoms: Vec<Vec<bool>> = [cross_bits(goal), cross_bits(mask % 8)]
+                assert cross_ctl(g, tlc, atoms, [.Atom(0), .EX(0)])
+                assert cross_ctl(g, tlc, atoms, [.Atom(0), .AX(0)])
+                assert cross_ctl(g, tlc, atoms, [.Atom(0), .EF(0)])
+                assert cross_ctl(g, tlc, atoms, [.Atom(0), .AF(0)])
+                assert cross_ctl(g, tlc, atoms, [.Atom(0), .EG(0)])
+                assert cross_ctl(g, tlc, atoms, [.Atom(0), .AG(0)])
+                assert cross_ctl(g, tlc, atoms, [.Atom(0), .Atom(1), .EU { left: 1, right: 0 }])
+                assert cross_ctl(g, tlc, atoms, [.Atom(0), .Atom(1), .AU { left: 1, right: 0 }])
+                assert cross_ctl(g, tlc, atoms, [.Atom(0), .EF(0), .AG(1)])
+                assert cross_ctl(g, tlc, atoms, [.Atom(0), .Atom(1), .Not(0),
+                    .And { left: 1, right: 2 }, .EX(3), .Or { left: 0, right: 4 }, .AF(5)])
+            }
+        }
+    }
+}

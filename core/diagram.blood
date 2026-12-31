@@ -1,0 +1,220 @@
+namespace sanguine
+
+// Interleaved bits of BFS IDs, most significant first. Even levels are
+// source states, odd levels destination states. IDs 0 and 1 are terminals.
+@derive(Copy, Eq, Hash)
+priv struct BddNode { level: u64, low: u64, high: u64 }
+
+@derive(Copy, Eq, Hash)
+priv enum BddOp { Meet, Join, Except, Pre }
+
+@derive(Copy, Eq, Hash)
+priv struct BddKey { op: BddOp, left: u64, right: u64 }
+
+priv struct Bdd {
+    nodes: Vec<BddNode>,
+    unique: std.Map<BddNode, u64>,
+    memo: std.Map<BddKey, u64>,
+    limit: u64,
+    stopped: bool = false,
+}
+
+priv fn bdd_make(mut d: Bdd, level: u64, low: u64, high: u64) -> u64 {
+    if d.stopped { return 0 }
+    if low == high { return low }
+    let node = BddNode { level, low, high }
+    if d.unique.get_cloned(node) is Option.Some(id) { return id }
+    let id = d.nodes.len()
+    if d.limit != 0 && id >= d.limit {
+        d.stopped = true
+        return 0
+    }
+    d.nodes.push(node)
+    d.unique.insert(node, id)
+    id
+}
+
+// Pre(R,S) = exists y. R(x,y) and S(y). Read S's even levels as
+// odd levels in this operation, and abstract each odd level with Join.
+// If R is true, every nonzero reduced S admits a satisfying assignment.
+priv fn bdd_apply(mut d: Bdd, op: BddOp, left: u64, right: u64) -> u64 {
+    if d.stopped { return 0 }
+    match op {
+        .Meet => {
+            if left == 0 || right == 0 { return 0 }
+            if left == 1 || left == right { return right }
+            if right == 1 { return left }
+        },
+        .Join => {
+            if left == 1 || right == 1 { return 1 }
+            if left == 0 || left == right { return right }
+            if right == 0 { return left }
+        },
+        .Except => {
+            if left == 0 || right == 1 || left == right { return 0 }
+            if right == 0 { return left }
+        },
+        .Pre => {
+            if left == 0 || right == 0 { return 0 }
+            if left == 1 { return 1 }
+        },
+    }
+    let key = BddKey { op, left, right }
+    if d.memo.get_cloned(key) is Option.Some(id) { return id }
+    let a = d.nodes[left]
+    let b = d.nodes[right]
+    let r = if op == BddOp.Pre { b.level + 1 } else { b.level }
+    let level = if a.level < r { a.level } else { r }
+    let al = if a.level == level { a.low } else { left }
+    let ah = if a.level == level { a.high } else { left }
+    let bl = if r == level { b.low } else { right }
+    let bh = if r == level { b.high } else { right }
+    let low = bdd_apply(mut d, op, al, bl)
+    let high = bdd_apply(mut d, op, ah, bh)
+    let result = if op == BddOp.Pre && level % 2 == 1 {
+        bdd_apply(mut d, .Join, low, high)
+    } else {
+        bdd_make(mut d, level, low, high)
+    }
+    if !d.stopped { d.memo.insert(key, result) }
+    result
+}
+
+priv fn bdd_bit(mut d: Bdd, level: u64, bit: bool, child: u64) -> u64 {
+    if bit { bdd_make(mut d, level, 0, child) }
+    else { bdd_make(mut d, level, child, 0) }
+}
+
+priv fn bdd_cube(mut d: Bdd, bits: u64, source: u64, target: u64, edge: bool) -> u64 {
+    let root = 1u64
+    for k in 0u64..bits {
+        let level = 2 * (bits - k - 1)
+        let mask = 1u64 << k
+        if edge { root = bdd_bit(mut d, level + 1, (target & mask) != 0, root) }
+        root = bdd_bit(mut d, level, (source & mask) != 0, root)
+    }
+    root
+}
+
+priv fn bdd_contains(d: Bdd, bits: u64, root: u64, state: u64) -> bool {
+    let id = root
+    while id > 1 {
+        let node = d.nodes[id]
+        let mask = 1u64 << (bits - 1 - node.level / 2)
+        id = if (state & mask) == 0 { node.low } else { node.high }
+    }
+    id == 1
+}
+
+@derive(Copy)
+priv struct BddSpace { domain: u64, relation: u64 }
+
+priv fn bdd_next(mut d: Bdd, space: BddSpace, goal: u64, all_paths: bool) -> u64 {
+    if !all_paths { return bdd_apply(mut d, .Pre, space.relation, goal) }
+    let bad = bdd_apply(mut d, .Except, space.domain, goal)
+    let some_bad = bdd_apply(mut d, .Pre, space.relation, bad)
+    bdd_apply(mut d, .Except, space.domain, some_bad)
+}
+
+// Least fixed point of goal OR (guard AND next) gives until.
+// Greatest fixed point with empty goal gives globally.
+// Canonical representation makes convergence a node ID comparison.
+priv fn bdd_fix(mut d: Bdd, space: BddSpace, guard: u64, goal: u64,
+                all_paths: bool, greatest: bool) -> u64 {
+    let current = if greatest { space.domain } else { goal }
+    while !d.stopped {
+        let pre = bdd_next(mut d, space, current, all_paths)
+        let step = bdd_apply(mut d, .Meet, guard, pre)
+        let updated = bdd_apply(mut d, .Join, goal, step)
+        if updated == current { return updated }
+        current = updated
+    }
+    0
+}
+
+priv fn bdd_unknown() -> CtlResult {
+    CtlResult { verdict: .Inconclusive, labels: [] }
+}
+
+/// CTL on the stored graph using reduced ordered binary decision diagrams.
+/// Includes the two terminals and all intermediate unique nodes in max_nodes.
+/// Zero means unlimited. This is not a bound on the memo table or total RAM.
+/// The completion, label order and initial verdict conventions match ctl.
+pub fn symbolic_ctl<S, A>(g: Graph<S, A>, tlc: bool, atoms: Vec<Vec<bool>>,
+                          nodes: Vec<CtlNode>, max_nodes: u64) -> CtlResult {
+    let n = g.states.len()
+    if !g.complete || g.roots == 0 || g.roots > n || nodes.len() == 0 ||
+       max_nodes == 1 || g.offsets.len() != n + 1 { return bdd_unknown() }
+    if g.offsets[0] != 0 || g.offsets[n] != g.targets.len() { return bdd_unknown() }
+    for i in 0u64..atoms.len() {
+        if atoms[i].len() != n { return bdd_unknown() }
+    }
+    for k in 0u64..nodes.len() {
+        if !ctl_valid(nodes[k], k, atoms.len()) { return bdd_unknown() }
+    }
+    let bits = 0u64
+    let last = n - 1
+    while last > 0 {
+        last = last / 2
+        bits = bits + 1
+    }
+    let terminal = BddNode { level: 128, low: 0, high: 0 }
+    let d = Bdd { nodes: [terminal, terminal], unique: std.Map.new<BddNode, u64>(),
+                  memo: std.Map.new<BddKey, u64>(), limit: max_nodes }
+    let cubes: Vec<u64> = []
+    let domain = 0u64
+    let relation = 0u64
+    for s in 0u64..n {
+        let cube = bdd_cube(mut d, bits, s, 0, false)
+        cubes.push(cube)
+        domain = bdd_apply(mut d, .Join, domain, cube)
+        let start = g.offsets[s]
+        let stop = g.offsets[s + 1]
+        if start > stop || stop > g.targets.len() { return bdd_unknown() }
+        for e in start..stop {
+            if g.targets[e] >= n { return bdd_unknown() }
+            let pair = bdd_cube(mut d, bits, s, g.targets[e], true)
+            relation = bdd_apply(mut d, .Join, relation, pair)
+            if d.stopped { return bdd_unknown() }
+        }
+        if tlc || start == stop {
+            let loop_pair = bdd_cube(mut d, bits, s, s, true)
+            relation = bdd_apply(mut d, .Join, relation, loop_pair)
+        }
+        if d.stopped { return bdd_unknown() }
+    }
+    let space = BddSpace { domain, relation }
+    let rows: Vec<u64> = []
+    for k in 0u64..nodes.len() {
+        let root = 0u64
+        match nodes[k] {
+            .Top => { root = domain },
+            .Bottom => { root = 0 },
+            .Atom(a) => {
+                for i in 0u64..n {
+                    if atoms[a][i] { root = bdd_apply(mut d, .Join, root, cubes[i]) }
+                    if d.stopped { return bdd_unknown() }
+                }
+            },
+            .Not(a) => { root = bdd_apply(mut d, .Except, domain, rows[a]) },
+            .And { left, right } => { root = bdd_apply(mut d, .Meet, rows[left], rows[right]) },
+            .Or { left, right } => { root = bdd_apply(mut d, .Join, rows[left], rows[right]) },
+            .EX(a) => { root = bdd_next(mut d, space, rows[a], false) },
+            .AX(a) => { root = bdd_next(mut d, space, rows[a], true) },
+            .EF(a) => { root = bdd_fix(mut d, space, domain, rows[a], false, false) },
+            .AF(a) => { root = bdd_fix(mut d, space, domain, rows[a], true, false) },
+            .EG(a) => { root = bdd_fix(mut d, space, rows[a], 0, false, true) },
+            .AG(a) => { root = bdd_fix(mut d, space, rows[a], 0, true, true) },
+            .EU { left, right } => { root = bdd_fix(mut d, space, rows[left], rows[right], false, false) },
+            .AU { left, right } => { root = bdd_fix(mut d, space, rows[left], rows[right], true, false) },
+        }
+        if d.stopped { return bdd_unknown() }
+        rows.push(root)
+    }
+    let labels: Vec<bool> = []
+    for s in 0u64..n { labels.push(bdd_contains(d, bits, rows[rows.len() - 1], s)) }
+    for s in 0u64..g.roots {
+        if !labels[s] { return CtlResult { verdict: .Violated, state: s, labels } }
+    }
+    CtlResult { verdict: .Verified, labels }
+}

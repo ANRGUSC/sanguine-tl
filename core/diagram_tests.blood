@@ -1,0 +1,50 @@
+namespace sanguine
+
+@derive(Copy)
+struct BddChain { last: u64 }
+
+impl verify.Model<u64, u64> for BddChain {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(m: Self, s: u64, mut out: Vec<u64>) {
+        if s < m.last {
+            out.push(0)
+            out.push(1)
+        }
+    }
+    fn step(_m: Self, s: u64, _a: u64) -> Option<u64> { .Some(s + 1) }
+}
+
+test "symbolic CTL handles zero bits, terminal budgets and malformed formulas" {
+    let spec = verify.spec<BddChain, u64, u64>(BddChain { last: 0 })
+    let g = explore(spec, Limits {})
+    assert symbolic_ctl(g, false, [], [.Top, .AG(0)], 2).verdict == Verdict.Verified
+    assert symbolic_ctl(g, true, [], [.Bottom, .EX(0)], 2).verdict == Verdict.Violated
+    assert symbolic_ctl(g, true, [], [.Top], 1).verdict == Verdict.Inconclusive
+    assert symbolic_ctl(g, true, [], [], 0).verdict == Verdict.Inconclusive
+    assert symbolic_ctl(g, true, [], [.Atom(0)], 0).verdict == Verdict.Inconclusive
+    assert symbolic_ctl(g, true, [[true, false]], [.Atom(0)], 0).verdict == Verdict.Inconclusive
+    assert symbolic_ctl(g, true, [], [.Top, .AX(1)], 0).verdict == Verdict.Inconclusive
+}
+
+test "symbolic CTL excludes padded IDs and distinguishes stutter from deadlock completion" {
+    let spec = verify.spec<BddChain, u64, u64>(BddChain { last: 4 })
+    let g = explore(spec, Limits {})
+    let atoms: Vec<Vec<bool>> = [[false, false, false, false, true]]
+    assert g.roots == 1 && g.states.len() == 5 && g.targets.len() == 8
+    let q: Vec<CtlNode> = [.Atom(0), .AF(0)]
+    let forced = symbolic_ctl(g, false, atoms, q, 0)
+    let can_wait = symbolic_ctl(g, true, atoms, q, 0)
+    assert forced.verdict == Verdict.Verified
+    assert can_wait.verdict == Verdict.Violated && can_wait.state == 0
+    for i in 0u64..5u64 {
+        assert forced.labels[i] && (can_wait.labels[i] == (i == 4))
+    }
+    let not_goal = symbolic_ctl(g, false, atoms, [.Atom(0), .Not(0)], 0)
+    assert not_goal.verdict == Verdict.Verified && !not_goal.labels[4]
+    let nested = symbolic_ctl(g, true, atoms, [.Atom(0), .EF(0), .AG(1)], 0)
+    assert nested.verdict == Verdict.Verified
+    let limited = symbolic_ctl(g, false, atoms, q, 3)
+    assert limited.verdict == Verdict.Inconclusive && limited.labels.len() == 0
+    let partial = explore(spec, Limits { states: 3 })
+    assert symbolic_ctl(partial, false, [], [.Top], 0).verdict == Verdict.Inconclusive
+}
