@@ -29,8 +29,7 @@ jobs:
           /usr/bin/time -f '%M KiB' true
       - name: Resolve dependencies and check workspace
         run: |
-          blood pkg lock
-          cat package.lock
+          blood pkg fetch
           blood check --frozen
       - name: Native tests
         run: BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native --show-output
