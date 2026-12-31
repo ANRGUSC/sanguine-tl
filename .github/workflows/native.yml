@@ -59,3 +59,33 @@ jobs:
           export UPSTREAM_ENGINE="$PWD/upstream-fe/engine-upstream/target/release/stateright-upstream"
           export FRONTENDS_PYTHON="$PWD/upstream-fe/python"
           python3 -m unittest discover -s adapter -v
+  field:
+    if: github.ref == 'refs/heads/clean-symbolic' && contains(github.event.head_commit.message, '[field]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: ANRGUSC/stateright-tl
+          ref: 4795efe1ca94afbdf5d173bcadcd386b3ed30c96
+          path: upstream-srtl
+          persist-credentials: false
+      - name: Install and verify Blood 0.0.28
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o blood.tar.gz
+          echo '6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  blood.tar.gz' | sha256sum -c -
+          mkdir blood-sdk
+          tar -xzf blood.tar.gz -C blood-sdk
+          echo "$PWD/blood-sdk" >> "$GITHUB_PATH"
+      - run: |
+          blood pkg fetch
+          SRTL_ROOT="$PWD/upstream-srtl" python3 pilot/field.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: consensus
+          path: pilot-field.json
+          if-no-files-found: error
