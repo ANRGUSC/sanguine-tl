@@ -4,6 +4,9 @@ import os
 import struct
 import subprocess
 import sys
+import tempfile
+import shlex
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 
@@ -98,6 +101,57 @@ class Bridge(unittest.TestCase):
                 bridge.validate(dict(request(), queries=[q]))
         with self.assertRaises(ValueError):
             bridge.Client(request(), stream(dict(truth=[2], actions=[])), io.BytesIO()).explore()
+
+    def test_record(self):
+        c = bridge.Client(request(bridge.BATCH), io.BytesIO(pack(ROWS[:1]) + pack(ROWS[1:])), io.BytesIO())
+        c.explore()
+        native = [dict(verdict="Verified") for _ in c.req["queries"]]
+        combined = dict(complete=c.stats)
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d) / "log.json")
+            with patch.dict(os.environ, {"SR_RECORD": path, "SR_REPLAY": ""}):
+                bridge.record(c, native, {}, combined)
+                with self.assertRaises(FileExistsError):
+                    bridge.record(c, native, {}, combined)
+            with patch.dict(os.environ, {"SR_REPLAY": path, "SR_RECORD": ""}):
+                c.req["version"] = bridge.SINGLE
+                bridge.record(c, native, {}, combined)
+                with self.assertRaises(ValueError):
+                    bridge.record(c, [], {}, combined)
+                c.rows[0]["actions"].reverse()
+                with self.assertRaises(ValueError):
+                    bridge.record(c, native, {}, combined)
+
+    @unittest.skipUnless(os.getenv("SANGUINE_WORKER") and os.getenv("FRONTENDS_PYTHON"),
+                         "existing frontend required")
+    def test_existing_python(self):
+        sys.path.insert(0, os.environ["FRONTENDS_PYTHON"])
+        try:
+            import stateright as sr
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as d:
+            shell = Path(d) / "tl-adapter"
+            cmd = shlex.join([sys.executable, str(Path(__file__).resolve().with_name("bridge.py")), "--as-tl"])
+            shell.write_text("#!/bin/sh\nexec " + cmd + "\n")
+            shell.chmod(0o700)
+            def run():
+                m = sr.Model([False], lambda done: [] if done else [("lose", False), ("deliver", True)])
+                ack = sr.atom("done", bool)
+                delivery = sr.step("deliver", lambda s,a,t: a == "deliver")
+                r = m.check(sr.always_reachable("recovery", bool),
+                            sr.ltl("mandatory", ack.eventually()),
+                            sr.ltl("fair", ack.eventually(), sr.weak(delivery)),
+                            sr.ctlstar("branching", ack.eventually().exists().always().forall()),
+                            engine=str(shell))
+                self.assertEqual([x.verdict for x in r.results],
+                                 ["Verified", "Violated", "Verified", "Verified"])
+                m.replay(r.results[1].trace)
+            record = str(Path(d) / "recording.json")
+            with patch.dict(os.environ, {"SR_RECORD":record, "SR_REPLAY":""}):
+                run()
+            with patch.dict(os.environ, {"SR_REPLAY":record, "SR_RECORD":""}):
+                run()
 
     def live(self, version, extra):
         req = request(version)

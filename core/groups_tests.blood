@@ -1,0 +1,61 @@
+namespace sanguine
+
+test "state keys count parallel failures, roots and follow-ons" {
+    let spec = verify.spec<Routes, u64, u64>(Routes { shortcut: false })
+    let g = explore(spec, Limits {})
+    let rows = group_states(g, [true, false, true, false], [0, 5, 0, 9])
+    assert rows.coverage == Coverage.Complete && rows.groups.len() == 2
+    assert rows.groups[0].key == 5 && rows.groups[0].seen == 2 && !rows.groups[0].follows
+    assert rows.groups[1].key == 9 && rows.groups[1].seen == 1 && rows.groups[1].follows
+    assert rows.groups[0].prefix.len() == 1 && rows.groups[1].prefix.len() == 3
+    assert replay_group(spec, g, rows.groups[0]) && replay_group(spec, g, rows.groups[1])
+    let merged = group_states(g, [true, false, true, false], [0, 5, 0, 5])
+    assert merged.groups.len() == 1 && merged.groups[0].seen == 3 && !merged.groups[0].follows
+    let root = group_states(g, [false, false, true, true], [7, 8, 8, 8])
+    assert root.groups.len() == 1 && root.groups[0].prefix.len() == 0
+    assert replay_group(spec, g, root.groups[0])
+    assert group_states(g, [], []).coverage == Coverage.Stopped
+    let limited = explore(spec, Limits { states: 1 })
+    assert group_states(limited, [true], [0]).coverage == Coverage.Stopped
+}
+
+test "step witnesses prefer clean prefixes even across parallel edges" {
+    let spec = verify.spec<Routes, u64, u64>(Routes { shortcut: false })
+    let g = explore(spec, Limits {})
+    let rows = group_steps(g, [false, true, false, true, true], [5, 5, 9, 0, 0])
+    assert rows.coverage == Coverage.Complete && rows.groups.len() == 2
+    assert !rows.groups[0].follows && !rows.groups[1].follows
+    assert rows.groups[1].prefix[0] == 1 && rows.groups[1].prefix[1] == 2
+    assert replay_group(spec, g, rows.groups[1])
+    let blocked = group_steps(g, [false, false, false, true, true], [5, 5, 9, 0, 0])
+    assert blocked.groups[1].follows && blocked.groups[0].seen == 2
+    assert !replay_group(spec, g, Diagnostic { key: 9, root: 0, prefix: [2] })
+}
+
+test "temporal groups require recurrent keys on fair violating lassos" {
+    let spec = verify.spec<LtlRequest, u64, u64>(LtlRequest {})
+    let g = explore(spec, Limits {})
+    let q = LtlQuery { formula: [.Bottom] }
+    let rows = group_ltl(g, false, q, [10, 11, 12], 13)
+    assert rows.coverage == Coverage.AtLeast && rows.groups.len() == 3
+    for i in 0u64..rows.groups.len() {
+        let w = rows.groups[i]
+        assert w.key != 11 && !replay_group(spec, g, w)
+        let hit = false
+        for j in 0u64..w.cycle.len() {
+            if w.cycle[j] + 10 == w.key { hit = true }
+        }
+        assert hit
+        assert ltl_replay(spec, g, false, LtlResult {
+            verdict: .Violated, reason: .Decided, root: w.root,
+            prefix: w.prefix.clone(), cycle: w.cycle.clone(),
+        })
+    }
+    q.strong.push([false, true, false])
+    let fair = group_ltl(g, false, q, [10, 11, 12], 13)
+    assert fair.groups.len() == 1 && fair.groups[0].key == 13
+    let ok = group_ltl(g, false, .{ formula: [.Top] }, [10, 11, 12], 13)
+    assert ok.coverage == Coverage.Complete && ok.groups.len() == 0
+    q.max_trials = 1
+    assert group_ltl(g, false, q, [10, 11, 12], 13).coverage == Coverage.Stopped
+}

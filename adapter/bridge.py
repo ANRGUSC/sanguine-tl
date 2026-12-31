@@ -335,7 +335,8 @@ def run_worker(client, worker):
 def reference(client, exe, backend):
     """Serve the Rust reference process the very same dense graph."""
     req = dict(client.req, version=SINGLE)
-    with subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+    env = {k: v for k, v in os.environ.items() if k not in ("SR_RECORD", "SR_REPLAY")}
+    with subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as child:
         try:
             send(child.stdin, req)
             while True:
@@ -372,7 +373,48 @@ def compare(client, results, engines):
         evidence.append(row)
         if "Inconclusive" in row.values():
             results[i] = unknown("Incomplete comparison " + json.dumps(row))
-    return evidence
+    return evidence, peers
+
+
+def record(client, native, peers, combined):
+    """Normalize both transports to serial rows. Never overwrite a recording."""
+    save, check = os.getenv("SR_RECORD"), os.getenv("SR_REPLAY")
+    if not (save or check):
+        return
+    request = dict(client.req, version=SINGLE)
+    data = {"format": "sr-evidence/1", "request": request,
+            "rows": client.rows, "differences": []}
+    for key, backend, results in [("sanguine", "sanguine-tl", native),
+                                  ("tl", "stateright-tl", peers.get("stateright-tl")),
+                                  ("upstream", "stateright", peers.get("stateright"))]:
+        if results is not None:
+            data[key] = dict(version=SINGLE, backend=backend, results=results)
+            if "complete" in combined:
+                data[key]["complete"] = combined["complete"]
+    if check:
+        with open(check, encoding="utf-8") as stream:
+            old = json.load(stream)
+        require(old["format"] == data["format"] and old["request"] == request,
+                "recorded request changed")
+        # An old single-engine TL recording can seed a native comparison.
+        if "sanguine" not in old:
+            old["sanguine"] = old["tl"]
+        n = min(len(old["rows"]), len(client.rows))
+        complete = "complete" in combined
+        require(old["rows"] == client.rows if complete else old["rows"][:n] == client.rows[:n],
+                "recorded rows changed")
+        for key in ("sanguine", "tl", "upstream"):
+            if key in data:
+                require(("complete" in old[key]) == complete, "graph completeness changed")
+                if complete:
+                    require(all(old[key]["complete"][k] == v for k,v in client.stats.items()),
+                            "graph statistics changed")
+                require([r["verdict"] for r in data[key]["results"]] ==
+                        [r["verdict"] for r in old[key]["results"]], "recorded verdict changed")
+    if save:
+        with open(save, "x", encoding="utf-8") as stream:
+            json.dump(data, stream, separators=(",", ":"))
+            stream.write("\n")
 
 
 def execute(req, inp, out, args):
@@ -380,13 +422,16 @@ def execute(req, inp, out, args):
     report = dict(version=req["version"], engine="sanguine-tl",
                   backend="stateright-tl" if args.as_tl else "sanguine-tl")
     reason = client.explore()
+    peers = {}
     if reason:
-        report["results"] = [unknown(reason) for _ in req["queries"]]
+        native = report["results"] = [unknown(reason) for _ in req["queries"]]
     else:
         report["complete"] = client.stats
-        report["results"] = run_worker(client, args.worker)
+        native = run_worker(client, args.worker)
+        report["results"] = list(native)
         if args.compare:
-            report["comparison"] = compare(client, report["results"], args.compare)
+            report["comparison"], peers = compare(client, report["results"], args.compare)
+    record(client, native, peers, report)
     return report
 
 
