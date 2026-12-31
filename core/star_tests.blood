@@ -1,0 +1,66 @@
+namespace sanguine
+
+test "audited AG EF labels match CTL at every vertex on every three-state relation" {
+    for mask in 0u64..512u64 {
+        let spec = verify.spec<CtlTiny, u64, u64>(CtlTiny { mask })
+        let g = explore(spec, Limits {})
+        for tlc in [false, true] {
+            let ref_ctl = ctl(g, tlc, [ctl_bits(4)], [.Atom(0), .EF(0), .AG(1)])
+            let answer = ctl_star(g, tlc, .{
+                atoms: [ctl_bits(4)], audit: true,
+                formula: [.Atom(0), .F(0), .Exists(1), .G(2), .Forall(3)],
+            })
+            assert answer.verdict == ref_ctl.verdict && answer.labels.len() == 3
+            if ref_ctl.verdict == Verdict.Violated { assert answer.state == ref_ctl.state }
+            for i in 0u64..3u64 { assert answer.labels[i] == ref_ctl.labels[i] }
+        }
+    }
+}
+
+test "one fair path visits retries infinitely often while escape stays possible" {
+    let g = explore(verify.spec<LtlRequest, u64, u64>(LtlRequest {}), Limits {})
+    // E (G F retry && G (E F done)). Terminal permits the retry cycle,
+    // which is weakly fair because finish is not continuously enabled.
+    let q = StarQuery {
+        formula: [.Atom(0), .F(0), .G(1), .Atom(1), .F(3), .Exists(4),
+                  .G(5), .And { left: 2, right: 6 }, .Exists(7)],
+        atoms: [[false,true,false],[false,false,true]],
+        weak: [[false,true,false]], audit: true,
+    }
+    let a = ctl_star(g, false, q)
+    assert a.verdict == Verdict.Verified && a.labels[1] && !a.labels[2]
+    q.strong.push([false,true,false])
+    assert ctl_star(g, false, q).verdict == Verdict.Violated
+    assert ctl_star(g, true, q).verdict == Verdict.Verified
+}
+
+test "the same path must satisfy both eventualities" {
+    // 0->1 or 0->2, both terminal. Either can be reached but never both.
+    let g = explore(verify.spec<CtlTiny, u64, u64>(CtlTiny { mask: 6, all_roots: false }), Limits {})
+    let q = StarQuery { atoms: [ctl_bits(2),ctl_bits(4)], audit: true,
+        formula: [.Atom(0),.Atom(1),.F(0),.F(1),.And { left: 2, right: 3 },.Exists(4)] }
+    assert ctl_star(g, false, q).verdict == Verdict.Violated
+    q.formula = [.Atom(0),.Atom(1),.F(0),.F(1),.Exists(2),.Exists(3),.And { left: 4, right: 5 }]
+    assert ctl_star(g, false, q).verdict == Verdict.Verified
+    // A (p W q) is true when p holds forever, even without q.
+    q.formula = [.Top,.Bottom,.W { left: 0, right: 1 },.Forall(2)]
+    assert ctl_star(g, false, q).verdict == Verdict.Verified
+}
+
+test "CTL star rejects malformed scopes and fails closed on limits" {
+    let spec = verify.spec<LtlRequest, u64, u64>(LtlRequest {})
+    let g = explore(spec, Limits {})
+    assert ctl_star(g, false, .{ formula: [.Top,.X(0)] }).reason == LtlReason.Invalid
+    assert ctl_star(g, false, .{ formula: [.Exists(0)] }).reason == LtlReason.Invalid
+    assert ctl_star(g, false, .{ formula: [.Atom(0)] }).reason == LtlReason.Invalid
+    assert ctl_star(g, false, .{ formula: [.Top], strong: [[true]] }).reason == LtlReason.Invalid
+    let q = StarQuery { formula: [.Top,.X(0),.Exists(1)], max_nodes: 2 }
+    assert ctl_star(g, false, q).reason == LtlReason.Nodes
+    q.max_nodes = 0
+    q.max_edges = 1
+    assert ctl_star(g, false, q).reason == LtlReason.Edges
+    q.max_edges = 0
+    q.max_trials = 1
+    assert ctl_star(g, false, q).reason == LtlReason.Trials
+    assert ctl_star(explore(spec, Limits { states: 1 }), false, q).reason == LtlReason.Partial
+}

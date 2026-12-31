@@ -42,3 +42,20 @@ jobs:
           name: tree-measurements
           path: measurements.json
           if-no-files-found: error
+      - name: Compile native adapter
+        run: blood build --release --frozen wire.main -o "$RUNNER_TEMP/sg-worker"
+      - uses: actions/checkout@v6
+        with:
+          repository: ANRGUSC/stateright-frontends
+          ref: 75fdab14f9895d386c04e277931cab4b44606fdd
+          path: upstream-fe
+          persist-credentials: false
+      - name: Compare three engines with the same submitted rows
+        run: |
+          cargo build --locked --release --manifest-path upstream-fe/engine/Cargo.toml
+          cargo build --locked --release --manifest-path upstream-fe/engine-upstream/Cargo.toml
+          export SANGUINE_WORKER="$RUNNER_TEMP/sg-worker"
+          export SRTL_ENGINE="$PWD/upstream-fe/engine/target/release/stateright-engine"
+          export UPSTREAM_ENGINE="$PWD/upstream-fe/engine-upstream/target/release/stateright-upstream"
+          export FRONTENDS_PYTHON="$PWD/upstream-fe/python"
+          python3 -m unittest discover -s adapter -v
