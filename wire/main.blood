@@ -148,7 +148,7 @@ fn temporal(g: sanguine.Graph<u64,u64>, tlc: bool, nodes: Vec<Node>,
         ids.set(i, linear.len()-1)
     }
     if kind == 3 {
-        let result = sanguine.ltl(g, tlc, sanguine.LtlQuery {
+        let result = sanguine.ltl_planned(g, tlc, sanguine.LtlQuery {
             formula: move linear, atoms: move atoms, steps: move actions,
             weak: move weak, strong: move strong, max_nodes: pn, max_edges: pe,
         })
