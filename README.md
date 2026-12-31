@@ -2,7 +2,7 @@
 
 Sanguine-TL is a research project at USC ANRG on temporal model checking for [Blood](https://github.com/anomalyco/blood). It supports exact exploration, safety, reachability, nested CTL and fair linear temporal logic (LTL).
 
-The project builds on experience with [Stateright-TL](https://github.com/ANRGUSC/stateright-tl) and the [Stateright Frontends Blood client](https://github.com/ANRGUSC/stateright-frontends/tree/main/blood). The native prototype has no implementation-level proof. Epistemic operators remain a research goal.
+The project builds on experience with [Stateright-TL](https://github.com/ANRGUSC/stateright-tl) and the [Stateright Frontends Blood client](https://github.com/ANRGUSC/stateright-frontends/tree/main/blood). The native prototype has no implementation-level proof.
 
 ## Run the prototype
 
