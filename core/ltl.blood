@@ -242,11 +242,41 @@ pub fn ltl<S, A>(g: Graph<S, A>, tlc: bool, q: LtlQuery) -> LtlResult {
         if !feasible.found { return LtlResult { reason: .NoFairRun } }
     }
 
+    let pr = ltl_product(g.targets.len(), base, q, layout, 0, g.roots)
+    if pr.reason != LtlReason.Decided { return LtlResult { reason: pr.reason } }
+    let w = fair_cycle(g.roots, pr.offsets, pr.targets, pr.required, pr.enabled, pr.taken)
+    if !w.valid { return LtlResult { reason: .Internal } }
+    if !w.found { return LtlResult { verdict: .Verified, reason: .Decided } }
+    if !replay_fair_cycle(w, g.roots, pr.offsets, pr.targets, pr.required, pr.enabled, pr.taken) {
+        return LtlResult { reason: .Internal }
+    }
+    LtlResult {
+        verdict: .Violated, reason: .Decided, root: w.root,
+        prefix: ltl_project(base, pr.via, w.prefix),
+        cycle: ltl_project(base, pr.via, w.cycle),
+    }
+}
+
+// A product accepts exactly those paths falsifying the supplied LTL
+// formula. CTL* also needs the accepting set over all local start states.
+priv struct LtlProduct {
+    reason: LtlReason,
+    offsets: Vec<u64> = [],
+    targets: Vec<u64> = [],
+    via: Vec<u64> = [],
+    required: Vec<Vec<bool>> = [],
+    enabled: Vec<Vec<bool>> = [],
+    taken: Vec<Vec<bool>> = [],
+}
+
+priv fn ltl_product(real_edges: u64, base: LtlEdges, q: LtlQuery, layout: LtlLayout,
+                    first: u64, roots: u64) -> LtlProduct {
+    if q.max_nodes != 0 && roots > q.max_nodes { return LtlProduct { reason: .Nodes } }
     let ids = std.Map.new<LtlKey, u64>()
     let queue: Vec<LtlKey> = []
     // Root placeholders never appear as edge destinations. Revisiting a root
     // state checks its expected bits like every other noninitial position.
-    for r in 0u64..g.roots { queue.push(LtlKey { state: r, bits: 0 }) }
+    for r in 0u64..roots { queue.push(LtlKey { state: r + first, bits: 0 }) }
     let offsets: Vec<u64> = [0u64]
     let targets: Vec<u64> = []
     let via: Vec<u64> = []
@@ -261,19 +291,19 @@ pub fn ltl<S, A>(g: Graph<S, A>, tlc: bool, q: LtlQuery) -> LtlResult {
             let original = base.original[e]
             for guess in 0u64..layout.combinations {
                 if q.max_trials != 0 {
-                    if trials >= q.max_trials { return LtlResult { reason: .Trials } }
+                    if trials >= q.max_trials { return LtlProduct { reason: .Trials } }
                     trials = trials + 1
                 }
-                let current = ltl_eval(q, layout, s, original, original < g.targets.len(), guess, mut values)
-                if head < g.roots {
+                let current = ltl_eval(q, layout, s, original, original < real_edges, guess, mut values)
+                if head < roots {
                     if values[values.len() - 1] { continue }
                 } else if item.bits != current { continue }
-                if q.max_edges != 0 && targets.len() >= q.max_edges { return LtlResult { reason: .Edges } }
+                if q.max_edges != 0 && targets.len() >= q.max_edges { return LtlProduct { reason: .Edges } }
                 let key = LtlKey { state: base.targets[e], bits: guess }
                 if ids.get_cloned(key) is Option.Some(id) {
                     targets.push(id)
                 } else {
-                    if q.max_nodes != 0 && queue.len() >= q.max_nodes { return LtlResult { reason: .Nodes } }
+                    if q.max_nodes != 0 && queue.len() >= q.max_nodes { return LtlProduct { reason: .Nodes } }
                     let id = queue.len()
                     targets.push(id)
                     ids.insert(key, id)
@@ -295,16 +325,9 @@ pub fn ltl<S, A>(g: Graph<S, A>, tlc: bool, q: LtlQuery) -> LtlResult {
     }
     let enabled = ltl_lift(base.enabled, via)
     let taken = ltl_lift(base.taken, via)
-    let w = fair_cycle(g.roots, offsets, targets, required, enabled, taken)
-    if !w.valid { return LtlResult { reason: .Internal } }
-    if !w.found { return LtlResult { verdict: .Verified, reason: .Decided } }
-    if !replay_fair_cycle(w, g.roots, offsets, targets, required, enabled, taken) {
-        return LtlResult { reason: .Internal }
-    }
-    LtlResult {
-        verdict: .Violated, reason: .Decided, root: w.root,
-        prefix: ltl_project(base, via, w.prefix),
-        cycle: ltl_project(base, via, w.cycle),
+    LtlProduct {
+        reason: .Decided, offsets: move offsets, targets: move targets, via: move via,
+        required: move required, enabled: move enabled, taken: move taken,
     }
 }
 

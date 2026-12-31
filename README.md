@@ -2,7 +2,7 @@
 
 Sanguine-TL is a research project at USC ANRG on temporal model checking for [Blood](https://github.com/anomalyco/blood). It supports exact exploration, safety, reachability, nested CTL and fair linear temporal logic (LTL).
 
-The project builds on experience with [Stateright-TL](https://github.com/ANRGUSC/stateright-tl) and the [Stateright Frontends Blood client](https://github.com/ANRGUSC/stateright-frontends/tree/main/blood). The native prototype has no implementation-level proof. CTL* and epistemic operators remain research goals.
+The project builds on experience with [Stateright-TL](https://github.com/ANRGUSC/stateright-tl) and the [Stateright Frontends Blood client](https://github.com/ANRGUSC/stateright-frontends/tree/main/blood). The native prototype has no implementation-level proof. Epistemic operators remain a research goal.
 
 ## Run the prototype
 
@@ -90,7 +90,19 @@ A violation returns a root, a prefix and a nonempty repeatable cycle. Entries ar
 * [Fair-cycle tests](core/fair_tests.blood) include all 4,096 labelings of one required class and one triggering and responding pair on a complete two-vertex graph, plus a 20,000-state chain.
 * [Cross-logic tests](checks/temporal_tests.blood) use vertex zero as the sole root. They check seven equivalences across the same relation, goal and completion ranges and replay every returned LTL violation. These comparisons use no fairness.
 
-## Direct Stateright-TL comparison
+## CTL*, diagnostics and frontend support
+
+Use [ctl_star](core/star.blood) for nested path quantifiers with state atoms. Supply child nodes before their parents, a state formula at the root and shared fairness classes across quantifiers. The [examples](core/star_tests.blood) exercise the optional per-state audit, which shares LTL and SCC code with the optimized evaluator. A failing initial state identifies where a formula fails. A single path need not explain a branching-time failure. Product limits apply separately to each evaluation.
+
+[Grouped diagnostics](core/groups.blood) use caller-supplied keys. Check coverage before interpreting empty groups. Finite state and edge scans can be complete. Temporal groups sample counterexamples and do not enumerate all failing behaviors.
+
+Build the worker with `blood build --release --frozen wire.main -o /tmp/sanguine-worker`. The [Python bridge](adapter/README.md) connects it to both Stateright wire formats and can compare two Rust engines on the same rows. Run `python3 -m unittest discover -s adapter -v` for local validation. The native workflow supplies the executables and frontend for integration tests.
+
+## Temporal performance
+
+[Two-phase commit and bounded Raft](protocols/README.md) gave matching results on all 18 comparisons. The geometric mean ratio of SRTL time to Sanguine-TL time was 3.23 across these query medians on one runner. This excludes graph construction. Weak fairness changes the two-phase commit verdict and is redundant on the layered Raft graphs.
+
+## Earlier exploration comparison
 
 The separate [comparison branch](https://github.com/ANRGUSC/sanguine-tl/tree/14825431d8153eaf4e959002ee2c81104c0cb6e1) pins [Rust Stateright-TL](https://github.com/ANRGUSC/stateright-tl/commit/5b822db061c6e71be3a18e3ead3182fae04a688b) and uses Sanguine-TL from phase 1. Both retain an exact graph, validate every row against the model, check a range invariant, find a reachable target, rule out an absent target and replay a shortest path. All times include process startup and teardown. Both use 64-bit state and action values. The binary tree has explicit leaf self-loops to avoid differences in terminal completion. On the ring each vertex has edges to its next two successors modulo the size.
 
@@ -105,4 +117,4 @@ The separate [comparison branch](https://github.com/ANRGUSC/sanguine-tl/tree/148
 | Ring | 100,000 | 32.56 | 11.27 | 26,834 | 16,488 |
 | Ring | 1,000,000 | 487.70 | 145.55 | 263,504 | 138,984 |
 
-SRTL stores outgoing vectors per state. Sanguine-TL packs edges into contiguous arrays. Storage, allocation, hashing, checks and compiler behavior all differ. This experiment cannot attribute the timing difference to any one factor. Generalization to real protocols, temporal queries and fairness workloads requires additional measurements.
+SRTL stores outgoing vectors per state. Sanguine-TL packs edges into contiguous arrays. Storage, allocation, hashing, checks and compiler behavior all differ. This experiment cannot attribute the timing difference to any one factor. The temporal experiment above measures a separate workload.
