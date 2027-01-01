@@ -729,6 +729,11 @@ theorem scanSlots_edge_count [DecidableEq S] (step : S → A → Option S) (lim 
       have hlen : c.edges.targets.length = b.edges.targets.length + 1 := by
         simp [c,addOld,emit]
       simp only [scanSlots,hd,List.length_cons]
+      change (scanSlots step lim source head level (j+1) rest c).2.edges.offsets = b.edges.offsets ∧
+        b.edges.targets.length ≤ (scanSlots step lim source head level (j+1) rest c).2.edges.targets.length ∧
+        (scanSlots step lim source head level (j+1) rest c).2.edges.targets.length ≤
+          b.edges.targets.length + (rest.length+1)
+      rw [hlen] at hlo hhi
       exact ⟨ho,by omega,by omega⟩
     | fresh t =>
       let c := addFresh b head level t a j
@@ -736,7 +741,97 @@ theorem scanSlots_edge_count [DecidableEq S] (step : S → A → Option S) (lim 
       have hlen : c.edges.targets.length = b.edges.targets.length + 1 := by
         simp [c,addFresh,emit]
       simp only [scanSlots,hd,List.length_cons]
+      change (scanSlots step lim source head level (j+1) rest c).2.edges.offsets = b.edges.offsets ∧
+        b.edges.targets.length ≤ (scanSlots step lim source head level (j+1) rest c).2.edges.targets.length ∧
+        (scanSlots step lim source head level (j+1) rest c).2.edges.targets.length ≤
+          b.edges.targets.length + (rest.length+1)
+      rw [hlen] at hlo hhi
       exact ⟨ho,by omega,by omega⟩
 
 #print axioms scanSlots_edge_count
+
+/-- Root loop, including distinct-root budget truncation. The returned flag
+only says the list was traversed; the explore-level empty-root gate is separate. -/
+def seedStates [DecidableEq S] (limit : Nat) : List S → List S → Bool × List S
+  | [] , xs => (true,xs)
+  | s :: rest, xs =>
+    match admitRoot limit xs s with
+    | none => (false,xs)
+    | some ys => seedStates limit rest ys
+
+theorem roots_seed_bounded [DecidableEq S] (limit : Nat) (roots : List S) :
+    ∀ xs, Bounded limit xs.length → xs.Nodup →
+      Bounded limit (seedStates limit roots xs).2.length ∧
+      (seedStates limit roots xs).2.Nodup := by
+  induction roots with
+  | nil => intro xs hb hn; exact ⟨hb,hn⟩
+  | cons r rs ih =>
+    intro xs hb hn
+    cases h : admitRoot limit xs r with
+    | none => simpa [seedStates,h] using And.intro hb hn
+    | some ys =>
+      obtain ⟨hy,hnodup⟩ := root_admission_bounded limit xs ys r hb h
+      have hyNodup : ys.Nodup := Eq.mpr hnodup hn
+      simpa [seedStates,h] using ih ys hy hyNodup
+
+theorem root_admission_member [DecidableEq S] (limit : Nat) (xs ys : List S)
+    (s : S) (h : admitRoot limit xs s = some ys) :
+    ∀ t, t ∈ ys ↔ t ∈ xs ∨ t = s := by
+  cases hf : findId s xs with
+  | none =>
+    by_cases hc : limit ≠ 0 ∧ limit ≤ xs.length
+    · simp [admitRoot,hf,hc] at h
+    · simp [admitRoot,hf,hc] at h
+      subst ys
+      intro t
+      simp
+  | some i =>
+    simp [admitRoot,hf] at h
+    subst ys
+    have hm : s ∈ xs := by
+      by_cases hn : s ∈ xs
+      · exact hn
+      · have hr := (findId_none s xs).mpr hn
+        rw [hf] at hr
+        cases hr
+    intro t
+    constructor
+    · exact Or.inl
+    · intro ht
+      rcases ht with ht | ht
+      · exact ht
+      · simpa [ht] using hm
+
+theorem roots_seed_member [DecidableEq S] (limit : Nat) (roots : List S) :
+    ∀ xs (hc : (seedStates limit roots xs).1 = true) t,
+      t ∈ (seedStates limit roots xs).2 ↔ t ∈ xs ∨ t ∈ roots := by
+  induction roots with
+  | nil => intro xs hc t; simp [seedStates]
+  | cons r rs ih =>
+    intro xs hc t
+    cases h : admitRoot limit xs r with
+    | none => simp [seedStates,h] at hc
+    | some ys =>
+      have hy : (seedStates limit rs ys).1 = true := by simpa [seedStates,h] using hc
+      have hr := ih ys hy t
+      have hm := root_admission_member limit xs ys r h t
+      simp only [seedStates,h,List.mem_cons]
+      rw [hr,hm]
+      constructor
+      · intro hq
+        rcases hq with hq | hq
+        · rcases hq with hq | hq
+          · exact Or.inl hq
+          · exact Or.inr (Or.inl hq)
+        · exact Or.inr (Or.inr hq)
+      · intro hq
+        rcases hq with hq | hq
+        · exact Or.inl (Or.inl hq)
+        · rcases hq with hq | hq
+          · exact Or.inl (Or.inr hq)
+          · exact Or.inr hq
+
+#print axioms roots_seed_bounded
+#print axioms root_admission_member
+#print axioms roots_seed_member
 end SanguineGraphRefine
