@@ -1,12 +1,14 @@
 name: Native verification
 on:
   push:
-    branches: [multi-agent, staging, clean-symbolic]
+    branches: [multi-agent, staging, clean-symbolic, campaign/lean-verification]
+  pull_request:
+    branches: [campaign/lean-verification, main]
 permissions:
   contents: read
 jobs:
   native:
-    if: github.ref != 'refs/heads/clean-symbolic' || false == contains(github.event.head_commit.message, '[only]')
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/clean-symbolic' || false == contains(github.event.head_commit.message, '[only]')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -23,6 +25,7 @@ jobs:
           echo "$PWD/blood-sdk" >> "$GITHUB_PATH"
       - name: Record versions
         run: |
+          git rev-parse HEAD
           uname -m
           clang --version
           rustc --version
