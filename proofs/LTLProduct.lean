@@ -1130,7 +1130,7 @@ theorem eval_current_exact (nodes : List RawNode) (na ne : Nat)
     (accumulate_lt _ _ _ _ (Nat.pow_pos (by decide))) (pack_lt _ _)
   intro j mem
   have lt := tracked_lt nodes na ne well j ((trackedIds_spec nodes j).mp mem)
-  rw [pack_roundtrip _ _ _ mem, Bool.eq_iff_iff, currentWord, accumulate_bit _ _ _ _ _ mem]
+  rw [pack_roundtrip _ _ _ mem, Bool.eq_iff_iff, accumulate_bit _ _ _ _ _ mem]
   simp [lt]
 
 def edgeValues (atoms steps : Nat → Nat → Bool) (nodes : List RawNode)
@@ -1265,6 +1265,91 @@ theorem packed_trace_iff (atoms steps : Nat → Nat → Bool) (nodes : List RawN
     exact packed_trace_sound atoms steps nodes na ne root node well idx guesses h
   · exact packed_trace_complete atoms steps nodes na ne root node well idx ok
 
+/-! Base completion and edge-labelled fairness. Stateright-TL Accept.lean
+Meets/Avoids and sem_edge give the recurring-edge interpretation. Blood
+has separate weak, strong, state and action rows. Synthetic step labels
+must be false, even when the source has a real self-loop. -/
+
+def completeRow (tlc : Bool) (s : Nat) (real : List (Nat × Nat)) :
+    List CompletedEdge :=
+  real.map (fun p => ⟨s, p.2, some p.1⟩) ++
+    if tlc || real.isEmpty then [⟨s, s, none⟩] else []
+
+theorem completeRow_real (tlc : Bool) (s : Nat) (real : List (Nat × Nat))
+    (e t : Nat) :
+    (⟨s, t, some e⟩ : CompletedEdge) ∈ completeRow tlc s real ↔ (e, t) ∈ real := by
+  rw [completeRow, List.mem_append, List.mem_map]
+  constructor
+  · rintro (⟨⟨j, u⟩, mem, h⟩ | h)
+    · simp at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact mem
+    · split at h <;> simp at h
+  · exact fun h => Or.inl ⟨(e, t), h, rfl⟩
+
+theorem completeRow_synthetic (tlc : Bool) (s : Nat) (real : List (Nat × Nat))
+    (t : Nat) :
+    (⟨s, t, none⟩ : CompletedEdge) ∈ completeRow tlc s real ↔
+      t = s ∧ (tlc = true ∨ real = []) := by
+  unfold completeRow
+  split <;> simp_all
+
+theorem completeRow_nonempty (tlc : Bool) (s : Nat) (real : List (Nat × Nat)) :
+    completeRow tlc s real ≠ [] := by
+  cases real <;> simp [completeRow]
+
+def actionOn (row : Nat → Bool) (e : CompletedEdge) : Bool :=
+  match e.realIndex with
+  | none => false
+  | some j => row j
+
+theorem actionOn_spec (row : Nat → Bool) (e : CompletedEdge) :
+    actionOn row e = true ↔ edgeTaken (fun j => row j = true) e := by
+  unfold actionOn edgeTaken
+  cases e.realIndex <;> simp
+
+def rowActive (row : Nat → Bool) (real : List (Nat × Nat)) : Bool :=
+  real.any fun p => row p.1
+
+theorem rowActive_spec (tlc : Bool) (s : Nat) (real : List (Nat × Nat))
+    (row : Nat → Bool) :
+    rowActive row real = true ↔ enabled (completeRow tlc s real) (fun j => row j = true) s := by
+  rw [rowActive, List.any_eq_true]
+  constructor
+  · rintro ⟨⟨j, t⟩, mem, flag⟩
+    exact ⟨⟨s, t, some j⟩, (completeRow_real tlc s real j t).mpr mem, rfl, j, rfl, flag⟩
+  · rintro ⟨⟨u, t, oe⟩, mem, hs, j, he, flag⟩
+    change u = s at hs
+    change oe = some j at he
+    subst u
+    subst oe
+    exact ⟨(j, t), (completeRow_real tlc s real j t).mp mem, flag⟩
+
+theorem weak_temporal_iff (active taken : Stream) :
+    InfOften (fun t => ¬ active t ∨ taken t) ↔
+      ((∃ start, ∀ t, start ≤ t → active t) → InfOften taken) := by
+  classical
+  constructor
+  · rintro h ⟨start, hact⟩ i
+    obtain ⟨j, hj, hit⟩ := h (max start i)
+    exact ⟨j, by omega, hit.resolve_left (not_not.mpr (hact j (by omega)))⟩
+  · intro h i
+    by_cases live : ∀ t, i ≤ t → active t
+    · obtain ⟨j, hj, ht⟩ := h ⟨i, live⟩ i
+      exact ⟨j, hj, Or.inr ht⟩
+    · by_contra hn
+      apply live
+      intro t ht
+      by_contra inactive
+      exact hn ⟨t, ht, Or.inl inactive⟩
+
+theorem weak_row_infinite (base : List CompletedEdge) (row : Nat → Prop)
+    (run : Nat → CompletedEdge) :
+    InfOften (fun t => WeakRow base row (run t)) ↔
+      ((∃ start, ∀ t, start ≤ t → enabled base row (run t).source) →
+         InfOften (fun t => edgeTaken row (run t))) :=
+  weak_temporal_iff _ _
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -1339,5 +1424,12 @@ theorem packed_trace_iff (atoms steps : Nat → Nat → Bool) (nodes : List RawN
 #print axioms eval_unique
 #print axioms packed_trace_complete
 #print axioms packed_trace_iff
+#print axioms completeRow_real
+#print axioms completeRow_synthetic
+#print axioms completeRow_nonempty
+#print axioms actionOn_spec
+#print axioms rowActive_spec
+#print axioms weak_temporal_iff
+#print axioms weak_row_infinite
 
 end SanguineLTL
