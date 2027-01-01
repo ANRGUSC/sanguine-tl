@@ -2933,4 +2933,65 @@ theorem valid_path_replays [DecidableEq S] [DecidableEq A] {m : Callbacks S A}
 #print axioms stored_index_bounds
 #print axioms invalid_path
 #print axioms valid_path_replays
+
+/-- Reconstruct g.depth from the last metadata entry. This readout starts
+at zero and agrees with every native update: an old target, skipped step,
+cut, commit or padding leaves entries unchanged, while addFresh sets it
+to the new layer. -/
+def reportedDepth (b : AdmissionBuffer S A) : Nat :=
+  match at? b.entries (b.entries.length-1) with
+  | none => 0
+  | some e => e.rank
+
+theorem depth_seed (xs : List S) :
+    reportedDepth (seeded xs : AdmissionBuffer S A) = 0 := by
+  unfold reportedDepth
+  simp only [seeded,rootEntries_length]
+  cases xs.length with
+  | zero => rfl
+  | succ n => rw [rootEntries_lookup _ _ _ (show n+1-1 < n+1 by omega)]
+
+theorem depth_fresh (b : AdmissionBuffer S A) (head level : Nat) (t : S) (a : A)
+    (j : Nat) : reportedDepth (addFresh b head level t a j) = level+1 := by
+  simp [reportedDepth,addFresh,at_append_new]
+
+theorem depth_old (b : AdmissionBuffer S A) (i : Nat) (a : A) (j : Nat) :
+    reportedDepth (addOld b i a j) = reportedDepth b := rfl
+
+theorem depth_maximum [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {b : AdmissionBuffer S A} (r : Returned m lim true b) :
+    (∀ s ∈ b.states, ∃ n, Minimal m s n ∧ n ≤ reportedDepth b) ∧
+    (b.states ≠ [] → ∃ s ∈ b.states, Minimal m s (reportedDepth b)) := by
+  have f := return_facts r
+  have align := f.align
+  by_cases zero : b.states = []
+  · simp [zero]
+  · have pos : 0 < b.states.length := List.length_pos_iff.mpr zero
+    let k := b.entries.length-1
+    have hk : k < b.entries.length := by unfold k; omega
+    have ks : k < b.states.length := by omega
+    have last : at? b.entries k = some b.entries[k] := by
+      rw [at_option,List.getElem?_eq_getElem hk]
+    have val : reportedDepth b = b.entries[k].rank := by
+      unfold reportedDepth
+      change (match at? b.entries k with | none => 0 | some e => e.rank) = _
+      rw [last]
+    rw [val]
+    constructor
+    · intro s hs
+      obtain ⟨i,hi,he⟩ := List.mem_iff_getElem.mp hs
+      have get : at? b.states i = some s := by rw [at_option,List.getElem?_eq_getElem hi,he]
+      have bi : i < b.entries.length := by omega
+      have ei : at? b.entries i = some b.entries[i] := by
+        rw [at_option,List.getElem?_eq_getElem bi]
+      exact ⟨_,f.minimal _ _ _ get ei,complete_ordered r i k _ _ (by unfold k; omega) ei last⟩
+    · intro _
+      have get : at? b.states k = some b.states[k] := by
+        rw [at_option,List.getElem?_eq_getElem ks]
+      exact ⟨_,at_member get,f.minimal k _ _ get last⟩
+
+#print axioms depth_seed
+#print axioms depth_fresh
+#print axioms depth_old
+#print axioms depth_maximum
 end SanguineGraphRefine
