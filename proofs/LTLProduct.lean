@@ -1986,6 +1986,331 @@ theorem scanLimited_success (base : LabeledBase) (nodes : List RawNode) (v : Ver
         · simpa [bump, h] using tr
         · simpa [bump, h, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using tr
 
+/-- Out-of-fuel is an artifact of the model. A separate proof excludes
+it at the finite-state upper bound. Budget errors remain explicit. -/
+def limitedLoop (base : LabeledBase) (nodes : List RawNode) (lim : Limits) :
+    Nat → Nat → Progress → Option (Except LimitReason Progress)
+  | 0, head, p => if head = p.queue.length then some (.ok p) else none
+  | fuel+1, head, p =>
+    match p.queue[head]? with
+    | none => some (.ok p)
+    | some v =>
+      match scanLimited base nodes v lim (candidatePairs base nodes v) p with
+      | .error why => some (.error why)
+      | .ok next => limitedLoop base nodes lim fuel (head+1) next
+
+theorem limitedLoop_success (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
+    (fuel head : Nat) (p out : Progress)
+    (run : limitedLoop base nodes lim fuel head p = some (.ok out)) :
+    explore base nodes fuel head p.queue = some out.queue := by
+  induction fuel generalizing head p with
+  | zero =>
+    rw [limitedLoop] at run
+    rw [explore]
+    split at run
+    · rename_i done
+      have eq := Except.ok.inj (Option.some.inj run)
+      rw [ite_eq_left done, eq]
+    · contradiction
+  | succ fuel ih =>
+    rw [limitedLoop] at run
+    rw [explore]
+    cases get : p.queue[head]? with
+    | none =>
+      rw [get] at run
+      have eq : p = out := Except.ok.inj (Option.some.inj run)
+      rw [eq]
+    | some v =>
+      rw [get] at run
+      cases hs : scanLimited base nodes v lim (candidatePairs base nodes v) p with
+      | error why =>
+        simp [hs] at run
+      | ok next =>
+        simp only [hs] at run
+        have eq := (scanLimited_success _ _ _ _ _ _ _ hs).1
+        have result := ih (head+1) next run
+        rw [eq] at result
+        exact result
+
+def limitedProduct (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
+    (first roots states : Nat) :=
+  if lim.nodes ≠ 0 ∧ roots > lim.nodes then some (.error LimitReason.nodes)
+  else limitedLoop base nodes lim (roots + states * combinations nodes) 0
+    ⟨placeholders first roots, 0, 0⟩
+
+theorem limitedProduct_success (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
+    (first roots states : Nat) (out : Progress)
+    (run : limitedProduct base nodes lim first roots states = some (.ok out)) :
+    explore base nodes (roots + states * combinations nodes) 0
+      (placeholders first roots) = some out.queue := by
+  unfold limitedProduct at run
+  split at run
+  · contradiction
+  · exact limitedLoop_success _ _ _ _ _ _ _ run
+
+theorem limitedLoop_total (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
+    (fuel head : Nat) (p : Progress) (q : List Vertex)
+    (full : explore base nodes fuel head p.queue = some q) :
+    ∃ outcome, limitedLoop base nodes lim fuel head p = some outcome := by
+  induction fuel generalizing head p with
+  | zero =>
+    rw [explore] at full
+    split at full
+    · rename_i done
+      exact ⟨.ok p, by simp [limitedLoop, done]⟩
+    · contradiction
+  | succ fuel ih =>
+    rw [limitedLoop]
+    rw [explore] at full
+    cases get : p.queue[head]? with
+    | none => exact ⟨.ok p, rfl⟩
+    | some v =>
+      rw [get] at full
+      cases hs : scanLimited base nodes v lim (candidatePairs base nodes v) p with
+      | error why => exact ⟨.error why, rfl⟩
+      | ok next =>
+        have eq := (scanLimited_success _ _ _ _ _ _ _ hs).1
+        have recFull : explore base nodes fuel (head + 1) next.queue = some q := by
+          rw [eq]
+          exact full
+        exact ih (head+1) next recFull
+
+theorem limitedProduct_total (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
+    (first roots states : Nat) (slice : first + roots ≤ states)
+    (targets : TargetsIn base states) :
+    ∃ outcome, limitedProduct base nodes lim first roots states = some outcome := by
+  unfold limitedProduct
+  split
+  · exact ⟨.error .nodes, rfl⟩
+  · obtain ⟨q, h, _⟩ := product_queue_total base nodes first roots states slice targets
+    exact limitedLoop_total base nodes lim _ 0 ⟨placeholders first roots, 0, 0⟩ q h
+
+theorem limited_csr_iff (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
+    (first roots states na ne : Nat) (slice : first + roots ≤ states)
+    (targets : TargetsIn base states) (well : NodesSpec na ne 0 nodes)
+    (root : RawNode) (idx : nodes[nodes.length - 1]? = some root)
+    (ok : combinations nodes ≠ 0) (out : Progress)
+    (run : limitedProduct base nodes lim first roots states = some (.ok out))
+    (r : Nat) (hr : r < roots) (s e : Nat → Nat) (start : s 0 = r + first) :
+    (∃ g, CSRWalk base nodes out.queue s e g ∧ RowJustice base nodes s e g) ↔
+      BaseWalk base s e ∧
+       ¬ semantic (asStreams (fun t => base.atom (s t))) (asStreams (fun t => base.step (e t)))
+         nodes (nodes.length - 1) 0 := by
+  obtain ⟨q, built, _, _, spec⟩ :=
+    product_csr_total_iff base nodes first roots states na ne slice targets well root idx ok
+  have checks := limitedProduct_success _ _ _ _ _ _ _ run
+  rw [built] at checks
+  have eq := Option.some.inj checks
+  rw [← eq]
+  exact spec r hr s e start
+
+/-! Separate fairness input for CTL* subformula evaluation. The lifted
+rows refer to the completed base, independently of evaluation atom rows.
+Accept.lean Meets and Avoids of the pinned reference use recurrent edge
+classes. Here the weak condition is eventual continuous enabledness,
+while the strong condition only requires recurring enabledness. -/
+
+structure BaseLabels where
+  real : Nat → List (Nat × Nat)
+  original : Nat → Option Nat
+
+def readBit (row : List Bool) (j : Nat) : Bool := row[j]?.getD false
+
+def takenAt (labels : BaseLabels) (row : List Bool) (e : Nat) : Bool :=
+  match labels.original e with
+  | some j => readBit row j
+  | none => false
+
+def activeAt (labels : BaseLabels) (row : List Bool) (s : Nat) : Bool :=
+  rowActive (readBit row) (labels.real s)
+
+def fairRun (labels : BaseLabels) (f : FairInput) (s e : Nat → Nat) : Prop :=
+  (∀ row ∈ f.weak,
+     (∃ start, ∀ t, start ≤ t → activeAt labels row (s t) = true) →
+       InfOften (fun t => takenAt labels row (e t) = true)) ∧
+  (∀ row ∈ f.strong,
+     InfOften (fun t => activeAt labels row (s t) = true) →
+       InfOften (fun t => takenAt labels row (e t) = true))
+
+def liftedFair (labels : BaseLabels) (f : FairInput) (s : Nat → Nat)
+    (edges : Nat → StoredEdge) : Prop :=
+  (∀ row ∈ f.weak,
+     InfOften (fun t => (!activeAt labels row (s t) || takenAt labels row (edges t).via) = true)) ∧
+  (∀ row ∈ f.strong,
+     InfOften (fun t => activeAt labels row (s t) = true) →
+       InfOften (fun t => takenAt labels row (edges t).via = true))
+
+theorem lift_fair_iff (labels : BaseLabels) (f : FairInput) (s e : Nat → Nat)
+    (edges : Nat → StoredEdge) (via : ∀ t, (edges t).via = e t) :
+    liftedFair labels f s edges ↔ fairRun labels f s e := by
+  unfold liftedFair fairRun
+  simp only [via, Bool.or_eq_true, Bool.not_eq_true]
+  apply and_congr _ Iff.rfl
+  apply forall_congr'
+  intro row
+  apply forall_congr'
+  intro _
+  simpa using weak_temporal_iff (fun t => activeAt labels row (s t) = true)
+    (fun t => takenAt labels row (e t) = true)
+
+def storedRun (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (s e g : Nat → Nat) (edges : Nat → StoredEdge) : Prop :=
+  ∀ t, ∃ i, q[i]? = some (projectedVertex s g t) ∧
+    InCSR base nodes q i (edges t) ∧ (edges t).via = e t ∧
+    q[(edges t).target]? = some (projectedVertex s g (t+1)) ∧
+    (edges t).justice = justiceWord nodes
+      (evalValues (base.atom (s t)) (base.step (e t)) nodes (g t))
+
+theorem storedRun_iff (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (s e g : Nat → Nat) :
+    (∃ edges, storedRun base nodes q s e g edges) ↔ CSRWalk base nodes q s e g := by
+  constructor
+  · rintro ⟨edges, run⟩ t
+    obtain ⟨i, h⟩ := run t
+    exact ⟨i, edges t, h⟩
+  · intro run
+    let edge := fun t => Classical.choose (Classical.choose_spec (run t))
+    exact ⟨edge, fun t => ⟨Classical.choose (run t),
+      Classical.choose_spec (Classical.choose_spec (run t))⟩⟩
+
+def storedJustice (nodes : List RawNode) (edges : Nat → StoredEdge) :=
+  ∀ i ∈ justiceIds nodes, InfOften (fun t => (bitMask (trackedIds nodes) i &&& (edges t).justice) ≠ 0)
+
+theorem stored_acceptance_iff (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (s e g : Nat → Nat) (edges : Nat → StoredEdge) (labels : BaseLabels) (f : FairInput)
+    (run : storedRun base nodes q s e g edges) :
+    (liftedFair labels f s edges ∧ storedJustice nodes edges) ↔
+      fairRun labels f s e ∧ RowJustice base nodes s e g := by
+  have via (t : Nat) : (edges t).via = e t := by
+    obtain ⟨_, _, _, h, _⟩ := run t
+    exact h
+  have hits (t : Nat) : (edges t).justice = justiceWord nodes
+      (evalValues (base.atom (s t)) (base.step (e t)) nodes (g t)) := by
+    obtain ⟨_, _, _, _, _, h⟩ := run t
+    exact h
+  rw [lift_fair_iff labels f s e edges via]
+  simp only [storedJustice, hits, RowJustice, edgeValues]
+
+theorem limited_fair_product_iff (base : LabeledBase) (nodes : List RawNode)
+    (labels : BaseLabels) (f : FairInput) (lim : Limits)
+    (first roots states na ne : Nat) (slice : first + roots ≤ states)
+    (targets : TargetsIn base states) (well : NodesSpec na ne 0 nodes)
+    (root : RawNode) (idx : nodes[nodes.length - 1]? = some root)
+    (ok : combinations nodes ≠ 0) (out : Progress)
+    (run : limitedProduct base nodes lim first roots states = some (.ok out))
+    (r : Nat) (hr : r < roots) (s e : Nat → Nat) (start : s 0 = r + first) :
+    (∃ g edges, storedRun base nodes out.queue s e g edges ∧
+      liftedFair labels f s edges ∧ storedJustice nodes edges) ↔
+      fairRun labels f s e ∧ BaseWalk base s e ∧
+        ¬ semantic (asStreams (fun t => base.atom (s t))) (asStreams (fun t => base.step (e t)))
+          nodes (nodes.length - 1) 0 := by
+  rw [← limited_csr_iff base nodes lim first roots states na ne slice targets well root idx ok out run
+    r hr s e start]
+  constructor
+  · rintro ⟨g, edges, actual, fair, just⟩
+    obtain ⟨fairBase, j⟩ := (stored_acceptance_iff _ _ _ _ _ _ _ labels f actual).mp ⟨fair, just⟩
+    exact ⟨fairBase, g, (storedRun_iff _ _ _ _ _ _).mp ⟨edges, actual⟩, j⟩
+  · rintro ⟨fair, g, walk, just⟩
+    obtain ⟨edges, actual⟩ := (storedRun_iff _ _ _ _ _ _).mpr walk
+    exact ⟨g, edges, actual, (stored_acceptance_iff _ _ _ _ _ _ _ labels f actual).mpr ⟨fair, just⟩⟩
+
+/-! Reading an actual stored edge. The edge carries no independent
+assumption about its justice label, destination or guess. Decode these
+from CSR membership and the destination queue lookup. -/
+
+def NativeWalk (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (r : Nat) (ids : Nat → Nat) (edges : Nat → StoredEdge) : Prop :=
+  ids 0 = r ∧ ∀ t, InCSR base nodes q (ids t) (edges t) ∧ (edges t).target = ids (t+1)
+
+theorem explore_prefix (base : LabeledBase) (nodes : List RawNode) (fuel head : Nat)
+    (q result : List Vertex) (success : explore base nodes fuel head q = some result) :
+    ∃ extra, result = q ++ extra := by
+  induction fuel generalizing head q with
+  | zero =>
+    rw [explore] at success
+    split at success
+    · obtain rfl := Option.some.inj success
+      exact ⟨[], by simp⟩
+    · contradiction
+  | succ fuel ih =>
+    rw [explore] at success
+    cases get : q[head]? with
+    | none =>
+      rw [get] at success
+      have eq : q = result := Option.some.inj success
+      exact ⟨[], by simp [eq]⟩
+    | some v =>
+      rw [get] at success
+      obtain ⟨later, eq⟩ := ih (head + 1) (scanRow base (productRow base nodes v) q) success
+      obtain ⟨next, add⟩ := scanRow_prefix base (productRow base nodes v) q
+      exact ⟨next ++ later, by rw [eq, add, List.append_assoc]⟩
+
+theorem placeholder_index (base : LabeledBase) (nodes : List RawNode) (fuel first roots : Nat)
+    (q : List Vertex) (success : explore base nodes fuel 0 (placeholders first roots) = some q)
+    (r : Nat) (hr : r < roots) : q[r]? = some ⟨r+first, none⟩ := by
+  obtain ⟨extra, eq⟩ := explore_prefix _ _ _ _ _ _ success
+  rw [eq, List.getElem?_append_left (by simpa [placeholders] using hr)]
+  simp [placeholders, List.getElem?_eq_getElem, hr]
+
+theorem native_target (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (closed : Closed base nodes q) (i : Nat) (v : Vertex) (get : q[i]? = some v)
+    (edge : StoredEdge) (mem : InCSR base nodes q i edge) :
+    ∃ g, q[edge.target]? = some ⟨base.target edge.via, some g⟩ ∧
+      edge.justice = justiceWord nodes
+        (evalValues (base.atom v.state) (base.step edge.via) nodes g) := by
+  obtain ⟨⟨e, g⟩, h, rfl⟩ := (inCSR_iff _ _ _ _ _ get edge).mp mem
+  exact ⟨g, stored_target_exact _ _ _ closed v (List.mem_of_getElem? get) (e,g) h, rfl⟩
+
+theorem native_decode (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (closed : Closed base nodes q) (r start : Nat) (root : q[r]? = some ⟨start, none⟩)
+    (ids : Nat → Nat) (edges : Nat → StoredEdge) (run : NativeWalk base nodes q r ids edges) :
+    ∃ s g, s 0 = start ∧ storedRun base nodes q s (fun t => (edges t).via) g edges := by
+  have initial : q[ids 0]? = some ⟨start, none⟩ := by rw [run.1, root]
+  have each : ∀ t, ∃ v, q[ids t]? = some v := by
+    intro t
+    induction t with
+    | zero => exact ⟨_, initial⟩
+    | succ t ih =>
+      obtain ⟨v, get⟩ := ih
+      obtain ⟨g, next, _⟩ := native_target _ _ _ closed _ v get (edges t) (run.2 t).1
+      rw [(run.2 t).2] at next
+      exact ⟨_, next⟩
+  let v := fun t => Classical.choose (each t)
+  have get (t : Nat) : q[ids t]? = some (v t) := Classical.choose_spec (each t)
+  have step (t : Nat) := native_target _ _ _ closed _ _ (get t) (edges t) (run.2 t).1
+  let g := fun t => Classical.choose (step t)
+  let s := fun t => (v t).state
+  have v0 : v 0 = ⟨start, none⟩ := Option.some.inj ((get 0).symm.trans initial)
+  have agree (t : Nat) : projectedVertex s g t = v t := by
+    cases t with
+    | zero => simp [projectedVertex, s, v0]
+    | succ t =>
+      have next := (Classical.choose_spec (step t)).1
+      rw [(run.2 t).2, get] at next
+      have eq : v (t+1) = ⟨base.target (edges t).via, some (g t)⟩ := Option.some.inj next
+      simp [projectedVertex, s, eq]
+  refine ⟨s, g, congrArg Vertex.state v0, ?_⟩
+  intro t
+  refine ⟨ids t, ?_, (run.2 t).1, rfl, ?_, (Classical.choose_spec (step t)).2⟩
+  · rw [agree, get]
+  · rw [(run.2 t).2, agree, get]
+
+theorem native_encode (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (nd : q.Nodup) (r : Nat) (s e g : Nat → Nat) (edges : Nat → StoredEdge)
+    (root : q[r]? = some ⟨s 0, none⟩) (run : storedRun base nodes q s e g edges) :
+    ∃ ids, NativeWalk base nodes q r ids edges := by
+  let ids := fun t => Classical.choose (run t)
+  have get (t : Nat) : q[ids t]? = some (projectedVertex s g t) :=
+    (Classical.choose_spec (run t)).1
+  refine ⟨ids, ?_, ?_⟩
+  · exact nd.eq_of_getElem?_eq (List.getElem?_eq_some_iff.mp (get 0)).choose
+      ((get 0).trans root.symm)
+  · intro t
+    have recd := Classical.choose_spec (run t)
+    have target : q[(edges t).target]? = some (projectedVertex s g (t+1)) := recd.2.2.2.1
+    exact ⟨recd.2.1, nd.eq_of_getElem?_eq (List.getElem?_eq_some_iff.mp target).choose
+      (target.trans (get (t+1)).symm)⟩
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -2099,5 +2424,19 @@ theorem scanLimited_success (base : LabeledBase) (nodes : List RawNode) (v : Ver
 #print axioms row_walk_stored
 #print axioms product_csr_total_iff
 #print axioms scanLimited_success
+#print axioms limitedLoop_success
+#print axioms limitedProduct_success
+#print axioms limitedLoop_total
+#print axioms limitedProduct_total
+#print axioms limited_csr_iff
+#print axioms lift_fair_iff
+#print axioms storedRun_iff
+#print axioms stored_acceptance_iff
+#print axioms limited_fair_product_iff
+#print axioms explore_prefix
+#print axioms placeholder_index
+#print axioms native_target
+#print axioms native_decode
+#print axioms native_encode
 
 end SanguineLTL
