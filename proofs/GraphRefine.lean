@@ -1835,4 +1835,139 @@ theorem finite_complete_graph [DecidableEq S] (m : Callbacks S A)
 #print axioms scan_unbounded
 #print axioms unlimited_complete
 #print axioms finite_complete_graph
+
+/-- The three arrays and the admitted states are append-only during any
+row scan. Product.lean:Larger.trans and Stands.mono at 5b822db carry
+the same shape of argument, but preserve leaf IDs rather than slot IDs. -/
+structure Preserves (b c : AdmissionBuffer S A) : Prop where
+  state : ∀ i x, at? b.states i = some x → at? c.states i = some x
+  target : ∀ i x, at? b.edges.targets i = some x → at? c.edges.targets i = some x
+  action : ∀ i x, at? b.edges.actions i = some x → at? c.edges.actions i = some x
+  slot : ∀ i x, at? b.edges.slots i = some x → at? c.edges.slots i = some x
+
+theorem Preserves.refl (b : AdmissionBuffer S A) : Preserves b b :=
+  ⟨fun _ _ h => h,fun _ _ h => h,fun _ _ h => h,fun _ _ h => h⟩
+
+theorem Preserves.trans {b c d : AdmissionBuffer S A}
+    (h : Preserves b c) (g : Preserves c d) : Preserves b d :=
+  ⟨fun i x e => g.state i x (h.state i x e),
+   fun i x e => g.target i x (h.target i x e),
+   fun i x e => g.action i x (h.action i x e),
+   fun i x e => g.slot i x (h.slot i x e)⟩
+
+theorem scan_preserves [DecidableEq S] (m : Callbacks S A) (lim : Limits)
+    (s : S) (head level : Nat) (acts : List A) :
+    ∀ j b, Preserves b (scanSlots m.step lim s head level j acts b).2 := by
+  induction acts with
+  | nil => intro j b; exact Preserves.refl _
+  | cons a rest ih =>
+    intro j b
+    cases hd : classify lim b.states b.edges.targets.length level (m.step s a) with
+    | skip => simpa [scanSlots,hd] using ih (j+1) b
+    | cutEdge => simpa [scanSlots,hd] using Preserves.refl b
+    | cutNew => simpa [scanSlots,hd] using Preserves.refl b
+    | old i =>
+      have pre : Preserves b (addOld b i a j) :=
+        ⟨fun _ _ h => h,fun _ _ h => at_append_some [i] h,
+        fun _ _ h => at_append_some [a] h,fun _ _ h => at_append_some [j] h⟩
+      simpa [scanSlots,hd] using pre.trans (ih (j+1) _)
+    | fresh t =>
+      have pre : Preserves b (addFresh b head level t a j) :=
+        ⟨fun _ _ h => at_append_some [t] h,
+        fun _ _ h => at_append_some [b.states.length] h,
+        fun _ _ h => at_append_some [a] h,fun _ _ h => at_append_some [j] h⟩
+      simpa [scanSlots,hd] using pre.trans (ih (j+1) _)
+
+def ObservedEdge (b : AdmissionBuffer S A) (k j : Nat) (a : A) (t : S) : Prop :=
+  ∃ i, at? b.edges.targets k = some i ∧ at? b.states i = some t ∧
+    at? b.edges.actions k = some a ∧ at? b.edges.slots k = some j
+
+theorem ObservedEdge.mono {b c : AdmissionBuffer S A} {k j : Nat} {a : A} {t : S}
+    (h : ObservedEdge b k j a t) (p : Preserves b c) : ObservedEdge c k j a t := by
+  obtain ⟨i,hi,ht,ha,hj⟩ := h
+  exact ⟨i,p.target _ _ hi,p.state _ _ ht,p.action _ _ ha,p.slot _ _ hj⟩
+
+/-- Ordered CSR segment. A failed callback consumes only an action slot;
+success consumes one slot and precisely one edge, even under repeated
+actions. Truncation is allowed only at a successful callback. -/
+inductive Segment (m : Callbacks S A) (s : S) (out : AdmissionBuffer S A) :
+    Nat → Nat → List A → Nat → Bool → Prop where
+  | done {k j} : Segment m s out k j [] k true
+  | skip {k j a rest hi ok} : m.step s a = none →
+      Segment m s out k (j+1) rest hi ok → Segment m s out k j (a::rest) hi ok
+  | take {k j a rest hi ok t} : m.step s a = some t → ObservedEdge out k j a t →
+      Segment m s out (k+1) (j+1) rest hi ok → Segment m s out k j (a::rest) hi ok
+  | cut {k j a rest t} : m.step s a = some t → Segment m s out k j (a::rest) k false
+
+theorem Segment.mono {m : Callbacks S A} {s : S} {b c : AdmissionBuffer S A}
+    {k j hi : Nat} {acts : List A} {ok : Bool}
+    (h : Segment m s b k j acts hi ok) (pre : Preserves b c) :
+    Segment m s c k j acts hi ok := by
+  induction h with
+  | done => exact .done
+  | skip hs _ ih => exact .skip hs ih
+  | take hs edge _ ih => exact .take hs (edge.mono pre) ih
+  | cut hs => exact .cut hs
+
+#print axioms Preserves.refl
+#print axioms Preserves.trans
+#print axioms scan_preserves
+#print axioms ObservedEdge.mono
+#print axioms Segment.mono
+
+theorem scan_segment [DecidableEq S] (m : Callbacks S A) (lim : Limits)
+    (s : S) (head level last : Nat) (acts : List A) :
+    ∀ j b, BufferOK b.edges last →
+      let r := scanSlots m.step lim s head level j acts b
+      Segment m s r.2 b.edges.targets.length j acts r.2.edges.targets.length r.1 := by
+  induction acts with
+  | nil => intro j b _; exact .done
+  | cons a rest ih =>
+    intro j b ok
+    cases hs : m.step s a with
+    | none =>
+      simp only [scanSlots,hs,classify]
+      exact .skip hs (ih (j+1) b ok)
+    | some t =>
+      cases he : full lim.edges b.edges.targets.length with
+      | true =>
+        simp only [scanSlots,hs,classify,he,ite_true]
+        exact .cut hs
+      | false =>
+        cases ht : findId t b.states with
+        | some i =>
+          let c := addOld b i a j
+          have hbuf : BufferOK c.edges last := emit_ok _ _ i a j ok
+          have hit : ObservedEdge c b.edges.targets.length j a t := by
+            obtain ⟨target,action,slot⟩ := emit_at_new b.edges last i a j ok
+            exact ⟨i,target,(findId_at _ _ _ ht).1,action,slot⟩
+          have pre := scan_preserves m lim s head level rest (j+1) c
+          have len : c.edges.targets.length = b.edges.targets.length+1 := by
+            simp [c,addOld,emit]
+          have tail := ih (j+1) c hbuf
+          dsimp only at tail
+          rw [len] at tail
+          simp only [scanSlots,hs,classify,he,Bool.false_eq_true,ite_false,ht]
+          exact .take hs (hit.mono pre) tail
+        | none =>
+          cases hc : (full lim.depth level || full lim.states b.states.length) with
+          | true =>
+            simp only [scanSlots,hs,classify,he,Bool.false_eq_true,ite_false,ht,hc,ite_true]
+            exact .cut hs
+          | false =>
+            let c := addFresh b head level t a j
+            have hbuf : BufferOK c.edges last := emit_ok _ _ b.states.length a j ok
+            have hit : ObservedEdge c b.edges.targets.length j a t := by
+              obtain ⟨target,action,slot⟩ := emit_at_new b.edges last b.states.length a j ok
+              exact ⟨b.states.length,target,at_append_new b.states t,action,slot⟩
+            have pre := scan_preserves m lim s head level rest (j+1) c
+            have len : c.edges.targets.length = b.edges.targets.length+1 := by
+              simp [c,addFresh,emit]
+            have tail := ih (j+1) c hbuf
+            dsimp only at tail
+            rw [len] at tail
+            simp only [scanSlots,hs,classify,he,Bool.false_eq_true,ite_false,ht,hc]
+            exact .take hs (hit.mono pre) tail
+
+#print axioms scan_segment
 end SanguineGraphRefine
