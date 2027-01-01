@@ -803,7 +803,7 @@ theorem root_admission_member [DecidableEq S] (limit : Nat) (xs ys : List S)
       · simpa [ht] using hm
 
 theorem roots_seed_member [DecidableEq S] (limit : Nat) (roots : List S) :
-    ∀ xs (hc : (seedStates limit roots xs).1 = true) t,
+    ∀ xs (_hc : (seedStates limit roots xs).1 = true) t,
       t ∈ (seedStates limit roots xs).2 ↔ t ∈ xs ∨ t ∈ roots := by
   induction roots with
   | nil => intro xs hc t; simp [seedStates]
@@ -834,4 +834,42 @@ theorem roots_seed_member [DecidableEq S] (limit : Nat) (roots : List S) :
 #print axioms roots_seed_bounded
 #print axioms root_admission_member
 #print axioms roots_seed_member
+
+/-- A root's parent is its own ID, and incoming/slot metadata are placeholders.
+This materializes the same metadata as each successful distinct-root append. -/
+def rootEntries (base : Nat) : Nat → List ParentEntry
+  | 0 => []
+  | n+1 => ⟨base,0,0,0⟩ :: rootEntries (base+1) n
+
+theorem rootEntries_length (base n : Nat) : (rootEntries base n).length = n := by
+  induction n generalizing base with
+  | zero => rfl
+  | succ n ih => simp [rootEntries,ih]
+
+theorem rootEntries_lookup (n : Nat) : ∀ base i, i < n →
+    at? (rootEntries base n) i = some ⟨base+i,0,0,0⟩ := by
+  induction n with
+  | zero => intro base i h; omega
+  | succ n ih =>
+    intro base i h
+    cases i with
+    | zero => simp [at?,rootEntries]
+    | succ i =>
+      have hi := ih (base+1) i (by omega)
+      have he : base + 1 + i = base + (i+1) := by omega
+      simpa [rootEntries,at?,he] using hi
+
+theorem rootEntries_ok (n : Nat) : ParentOK n (rootEntries 0 n) := by
+  intro i e hi
+  have hb := at_some_lt _ _ _ hi
+  rw [rootEntries_length] at hb
+  have h := rootEntries_lookup n 0 i hb
+  rw [hi] at h
+  have he := Option.some.inj h
+  subst e
+  simp [hb]
+
+#print axioms rootEntries_length
+#print axioms rootEntries_lookup
+#print axioms rootEntries_ok
 end SanguineGraphRefine
