@@ -1720,7 +1720,6 @@ theorem admissions (g : CSR) (done es todo : List Nat) (x : Nat) :
   | nil => simp [admitTargets]
   | cons e es ih =>
     rw [admitTargets]
-    dsimp only
     rw [ih]
     by_cases old : g.targets e ∈ done ++ todo
     · rw [ite_eq_left old]
@@ -1896,12 +1895,23 @@ theorem visits_unique (g : CSR) (shape : Shape g) (xs : List Nat) (nd : xs.Nodup
     have va := unique_src g shape fact.2 ((row_edges_exact g a e).mp he)
     exact fresh (va ▸ fact.1)
 
+theorem reversed_unique (xs : List Nat) (nd : xs.Nodup) : xs.reverse.Nodup := by
+  induction xs with
+  | nil => simp
+  | cons e es ih =>
+    obtain ⟨fresh,tail⟩ := List.nodup_cons.mp nd
+    rw [List.reverse_cons]
+    refine List.nodup_append.mpr ⟨ih tail,by simp,?_⟩
+    intro a ha b hb eq
+    have same := eq.trans (List.mem_singleton.mp hb)
+    exact fresh (same ▸ List.mem_reverse.mp ha)
+
 theorem visited_rows {g : CSR} (shape : Shape g) {done : List Nat}
     (trace : QueueTrace g done []) : VisitedRows g (visits g done).reverse := by
   have nd : done.Nodup := by simpa using (queue_inv trace).uniq
   constructor
   · rw [List.map_reverse]
-    exact (visits_unique g shape done nd).reverse
+    exact reversed_unique _ (visits_unique g shape done nd)
   · intro u e
     rw [List.mem_reverse,visits_mem,queue_exact trace u]
 
@@ -1929,12 +1939,13 @@ theorem inside_exact {g : CSR} {keep : Row} {label : Nat → Nat} {c : Nat}
   · rintro ⟨u,hu,he⟩
     have member := (membership u).mp hu
     obtain ⟨leg,h⟩ := List.mem_filter.mp he
-    have cond := Bool.and_eq_true.mp h
-    exact ⟨u,member.1,(row_edges_exact g u e).mp leg,cond.1,member.2,
-      of_decide_eq_true cond.2⟩
+    rw [Bool.and_eq_true] at h
+    exact ⟨u,member.1,(row_edges_exact g u e).mp leg,h.1,member.2,
+      of_decide_eq_true h.2⟩
   · rintro ⟨u,hu,leg,k,lu,lt⟩
     refine ⟨u,(membership u).mpr ⟨hu,lu⟩,List.mem_filter.mpr ⟨(row_edges_exact g u e).mpr leg,?_⟩⟩
-    exact Bool.and_eq_true.mpr ⟨k,decide_eq_true lt⟩
+    rw [Bool.and_eq_true]
+    exact ⟨k,decide_eq_true lt⟩
 
 /-- A previous component can delete only edges whose source belongs to
 its own block. Thus collecting a new block from the live mask is exactly
@@ -2139,6 +2150,170 @@ theorem cursor_boundary {g : CSR} {k : Row} {done : List Nat}
     exact (Option.some.inj atU).symm
   · exact fun u h => List.idxOf_lt_length_of_mem (complete u h)
 
+/-- Every currently pending cursor slot still belongs to its own source
+row. Thus advancing the cursor is safe without a separate supplied
+certificate of legality for the next push. -/
+theorem cursor_edges {g : CSR} {k : Row} {done : List Nat} {st : List Frame}
+    (trace : Cursor g k done st) :
+    ∀ f ∈ st, ∀ e ∈ f.2, Legal g f.1 e := by
+  induction trace with
+  | initial => simp
+  | seed _ _ _ _ =>
+    intro f hf e he
+    have eq := List.mem_singleton.mp hf
+    subst f
+    exact (row_edges_exact _ _ _).mp he
+  | @skip done u x xs st _ _ ih =>
+    intro f hf e he
+    rcases List.mem_cons.mp hf with eq | tail
+    · subst f
+      exact ih (u,x::xs) (by simp) e (List.mem_cons.mpr (.inr he))
+    · exact ih f (List.mem_cons.mpr (.inr tail)) e he
+  | @push done u x xs st _ _ _ _ ih =>
+    intro f hf e he
+    rcases List.mem_cons.mp hf with eq | tail
+    · subst f
+      exact (row_edges_exact _ _ _).mp he
+    rcases List.mem_cons.mp tail with eq | rest
+    · subst f
+      exact ih (u,x::xs) (by simp) e (List.mem_cons.mpr (.inr he))
+    · exact ih f (List.mem_cons.mpr (.inr rest)) e he
+  | pop _ ih =>
+    exact fun f hf => ih f (List.mem_cons.mpr (.inr hf))
+
+theorem cursor_reachable {g : CSR} {k : Row} {done : List Nat} {st : List Frame}
+    (trace : Cursor g k done st) : ∀ v, Seen done st v → RootReach g v := by
+  induction trace with
+  | initial => simp [Seen,stackIds]
+  | @seed done u _ hu _ ih =>
+    intro v hv
+    rcases hv with old | fresh
+    · exact ih v (.inl old)
+    · have eq : v = u := List.mem_singleton.mp fresh
+      exact eq.symm ▸ hu
+  | skip _ _ ih => exact ih
+  | @push done u e es st _ leg _ _ ih =>
+    intro v hv
+    rcases hv with old | active
+    · exact ih v (.inl old)
+    rcases List.mem_cons.mp active with same | rest
+    · have eq : v = g.targets e := same
+      rw [eq]
+      exact root_step (ih u (.inr (List.mem_cons.mpr (.inl rfl)))) leg
+    · exact ih v (.inr rest)
+  | @pop done u st _ ih =>
+    intro v hv
+    apply ih
+    rcases hv with finished | active
+    · rcases List.mem_append.mp finished with old | same
+      · exact .inl old
+      · exact .inr (List.mem_cons.mpr (.inl (List.mem_singleton.mp same)))
+    · exact .inr (List.mem_cons.mpr (.inr active))
+
+theorem cursor_size {g : CSR} (shape : Shape g) {k : Row} {done : List Nat}
+    {st : List Frame} (trace : Cursor g k done st) :
+    done.length + st.length ≤ g.vertices := by
+  have sub : done ++ stackIds st ⊆ List.range g.vertices :=
+    fun v h => List.mem_range.mpr (root_bound shape v (cursor_reachable trace v
+      (List.mem_append.mp h)))
+  have bound := (cursor_unique trace).length_le_of_subset sub
+  simpa [stackIds] using bound
+
+def remaining : List Frame → Nat
+  | [] => 0
+  | (_,es)::st => es.length + 1 + remaining st
+
+/-- First coordinate bounds undiscovered vertices, the second unread
+edge slots plus pending pops. Only discovery may increase the latter. -/
+theorem drain_stack {g : CSR} (shape : Shape g) {k : Row} (fresh work : Nat)
+    {done : List Nat} {st : List Frame} (trace : Cursor g k done st)
+    (capacity : g.vertices ≤ done.length + st.length + fresh)
+    (read : remaining st ≤ work) :
+    ∃ final, Cursor g k final [] ∧ ∀ v, Seen done st v → v ∈ final := by
+  induction fresh using Nat.strongRecOn generalizing work done st with
+  | ind fresh outer =>
+    induction work using Nat.strongRecOn generalizing done st with
+    | ind work inner =>
+      cases st with
+      | nil =>
+        exact ⟨done,trace,fun v h => h.resolve_right (fun hm => List.not_mem_nil hm)⟩
+      | cons f st =>
+        obtain ⟨u,es⟩ := f
+        cases es with
+        | nil =>
+          have lt : remaining st < work := by simp only [remaining,List.length_nil] at read; omega
+          have popped := Cursor.pop trace
+          obtain ⟨last,doneTrace,mem⟩ := inner (remaining st) lt popped
+            (by simp only [List.length_cons] at capacity
+                simp only [List.length_append,List.length_cons,List.length_nil]
+                omega) (Nat.le_refl _)
+          refine ⟨last,doneTrace,?_⟩
+          intro v hv
+          apply mem
+          rcases hv with old | active
+          · exact .inl (List.mem_append.mpr (.inl old))
+          rcases List.mem_cons.mp active with same | tail
+          · exact .inl (List.mem_append.mpr (.inr (List.mem_singleton.mpr same)))
+          · exact .inr tail
+        | cons e es =>
+          have leg : Legal g u e := cursor_edges trace (u,e::es) (by simp) e (by simp)
+          by_cases guard : k e = false ∨ Seen done ((u,e::es)::st) (g.targets e)
+          · have lt : remaining ((u,es)::st) < work := by
+              simp only [remaining,List.length_cons] at read ⊢
+              omega
+            exact inner _ lt (Cursor.skip trace guard) capacity (Nat.le_refl _)
+          have keep : k e = true := by
+            cases h : k e
+            · exact False.elim (guard (.inl h))
+            · rfl
+          have push := Cursor.push trace leg keep (fun h => guard (.inr h))
+          have bound := cursor_size shape push
+          simp only [List.length_cons] at bound capacity
+          have lt : fresh-1 < fresh := by omega
+          obtain ⟨last,doneTrace,mem⟩ := outer (fresh-1) lt _ push
+            (by simp only [List.length_cons]; omega) (Nat.le_refl _)
+          exact ⟨last,doneTrace,fun v h => mem v
+            (h.imp_right (fun hm => List.mem_cons.mpr (.inr hm)))⟩
+
+theorem finish_seeds {g : CSR} (shape : Shape g) (k : Row) (seeds : List Nat)
+    {done : List Nat} (run : Cursor g k done []) :
+    ∃ final, Cursor g k final [] ∧ ∀ v, v ∈ done ∨ (v ∈ seeds ∧ RootReach g v) → v ∈ final := by
+  induction seeds generalizing done with
+  | nil => exact ⟨done,run,by simp⟩
+  | cons u us ih =>
+    by_cases start : RootReach g u ∧ u ∉ done
+    · have beginSeed := Cursor.seed run start.1 start.2
+      obtain ⟨mid,trace,sub⟩ := drain_stack shape g.vertices _ beginSeed
+        (by omega) (Nat.le_refl _)
+      obtain ⟨last,finished,mem⟩ := ih trace
+      refine ⟨last,finished,?_⟩
+      intro v hv
+      apply mem
+      rcases hv with old | ⟨seed,root⟩
+      · exact .inl (sub v (.inl old))
+      rcases List.mem_cons.mp seed with same | tail
+      · exact .inl (sub v (.inr (List.mem_singleton.mpr same)))
+      · exact .inr ⟨tail,root⟩
+    · obtain ⟨last,finished,mem⟩ := ih run
+      refine ⟨last,finished,?_⟩
+      intro v hv
+      apply mem
+      rcases hv with old | ⟨seed,root⟩
+      · exact .inl old
+      rcases List.mem_cons.mp seed with same | tail
+      · subst v
+        exact .inl (Classical.byContradiction (fun h => start ⟨root,h⟩))
+      · exact .inr ⟨tail,root⟩
+
+theorem finish_total (g : CSR) (shape : Shape g) (k : Row) :
+    ∃ done, Cursor g k done [] ∧ (∀ v, v ∈ done ↔ RootReach g v) ∧
+      PopBoundary g k (fun u => done.idxOf u) := by
+  obtain ⟨done,trace,mem⟩ := finish_seeds shape k (List.range g.vertices) Cursor.initial
+  have full : ∀ v, RootReach g v → v ∈ done :=
+    fun v h => mem v (.inr ⟨List.mem_range.mpr (root_bound shape v h),h⟩)
+  exact ⟨done,trace,fun v => ⟨fun h => cursor_reachable trace v (.inl h),full v⟩,
+    cursor_boundary trace full⟩
+
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
 #print axioms row_recurrence
@@ -2221,6 +2396,7 @@ theorem cursor_boundary {g : CSR} {k : Row} {done : List Nat}
 #print axioms queue_finishes
 #print axioms visits_mem
 #print axioms visits_unique
+#print axioms reversed_unique
 #print axioms visited_rows
 #print axioms transpose_total
 #print axioms inside_exact
@@ -2235,4 +2411,10 @@ theorem cursor_boundary {g : CSR} {k : Row} {done : List Nat}
 #print axioms cursor_trace
 #print axioms cursor_unique
 #print axioms cursor_boundary
+#print axioms cursor_edges
+#print axioms cursor_reachable
+#print axioms cursor_size
+#print axioms drain_stack
+#print axioms finish_seeds
+#print axioms finish_total
 end SanguineFairSearch
