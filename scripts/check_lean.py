@@ -318,6 +318,13 @@ def audit_environment(output, order, env, log, fixture=False):
         raise CheckError("incomplete or unexpected environment audit output")
     if not any(int(total) for _, total, _ in records):
         raise CheckError("empty declaration inventory")
+    if not fixture:
+        expected = {"Bounded": (46, 0), "CTL": (283, 28), "Fair": (144, 3),
+                    "Graph": (108, 0), "Planner": (222, 18),
+                    "StarCompose": (229, 0), "Temporal": (58, 6)}
+        seen = {m: (int(total), int(hidden)) for m, total, hidden in records}
+        if any(seen.get(m) != counts for m, counts in expected.items()):
+            raise CheckError("declaration inventory differs from reviewed baseline")
     if fixture and not any(int(hidden) for _, _, hidden in records):
         raise CheckError("missing private declaration in fixture")
 
@@ -399,6 +406,24 @@ def self_test():
         except CheckError:
             continue
         raise CheckError(f"bad audit output accepted: {output!r}")
+
+    # Exercise the independent environment inspector on an unused private
+    # assumption, without letting the separate source guard intercept it.
+    with tempfile.TemporaryDirectory(prefix="sanguine-audit-control-") as tmp:
+        root = Path(tmp)
+        env = dict(os.environ, LEAN_PATH=str(root))
+        fixture_src = root / "HiddenControl.lean"
+        fixture_src.write_text("private axiom unreported : False\n", encoding="utf-8")
+        command(["-R", root, "-DwarningAsError=true", "-o",
+                 root / "HiddenControl.olean", fixture_src], env)
+        try:
+            audit_environment(root, ["HiddenControl"], env, None)
+        except CheckError as exc:
+            if "project axiom" not in str(exc) or "unreported" not in str(exc):
+                raise
+            print("Expected rejection: private declaration omitted from reports")
+        else:
+            raise CheckError("unreported private axiom escaped environment audit")
 
     positive = fixture({
         "A.lean": "import Z\nimport Nest.Middle\ntheorem a : True := by exact z\n#print axioms a\n",
