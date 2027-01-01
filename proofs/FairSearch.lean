@@ -2834,6 +2834,135 @@ theorem parent_prefix {g : CSR} {src parent : Nat → Nat} {done : List Nat}
   obtain ⟨es,r,t⟩ := forest.2 v (List.mem_append.mpr (.inl ((queue_exact trace v).mpr h)))
   exact ⟨es,r,t,(back_sound t).1,(back_sound t).2.1⟩
 
+/-- Restricted outgoing row for fair_link. The seed is already in the
+queue, so admission skips it even though its via slot is still empty. -/
+def linkRow {g : CSR} (c : Component g) (u : Nat) :=
+  (rowEdges g u).filter (fun e => decide (e ∈ c.inside))
+
+theorem link_row_exact {g : CSR} (c : Component g) (u e : Nat) :
+    e ∈ linkRow c u ↔ Legal g u e ∧ e ∈ c.inside := by
+  simp only [linkRow,List.mem_filter,row_edges_exact,decide_eq_true_eq]
+
+inductive LinkQueue {g : CSR} (c : Component g) (start goal : Nat) :
+    List Nat → List Nat → (Nat → Nat) → Prop where
+  | seed : LinkQueue c start goal [] [start] (fun _ => g.edges)
+  | row {done u todo via} : LinkQueue c start goal done (u::todo) via →
+      goal ∉ done ++ (u::todo) →
+      LinkQueue c start goal (done ++ [u])
+        (admitTargets g (done ++ [u]) (linkRow c u) todo)
+        (writeParents g (done ++ [u]) (linkRow c u) todo via)
+
+structure LinkInv {g : CSR} (c : Component g) (start : Nat) (done todo : List Nat)
+    (via : Nat → Nat) : Prop where
+  unique : (done ++ todo).Nodup
+  valid : ∀ v ∈ done ++ todo, v < g.vertices
+  forest : Forest g c.src via (fun v => v = start) (fun e => e ∈ c.inside) (done ++ todo)
+  closed : ∀ v ∈ done, ∀ e ∈ linkRow c v, g.targets e ∈ done ++ todo
+
+theorem link_inv {g : CSR} (shape : Shape g) {c : Component g} {start goal : Nat}
+    (bound : start < g.vertices) {done todo : List Nat} {via : Nat → Nat}
+    (trace : LinkQueue c start goal done todo via) : LinkInv c start done todo via := by
+  induction trace with
+  | seed =>
+    refine ⟨by simp,?_,⟨fun _ h => List.mem_singleton.mpr h,?_⟩,by simp⟩
+    · intro v hv
+      exact (List.mem_singleton.mp hv).symm ▸ bound
+    · intro v hv
+      exact ⟨[],v,.root (List.mem_singleton.mp hv)⟩
+  | @row done u todo via _ _ ih =>
+    have order : (done ++ [u]) ++ todo = done ++ (u::todo) := by simp
+    have mem (x : Nat) : x ∈ (done ++ [u]) ++
+        admitTargets g (done ++ [u]) (linkRow c u) todo ↔
+        x ∈ done ++ (u::todo) ∨ ∃ e ∈ linkRow c u, g.targets e = x := by
+      rw [admissions,order]
+    refine ⟨admit_nodup _ _ _ _ (by rw [order];exact ih.unique),?_,?_,?_⟩
+    · intro v hv
+      rcases (mem v).mp hv with old | ⟨e,he,eq⟩
+      · exact ih.valid _ old
+      · rw [← eq]
+        exact shape.2.2.2.2 e ((link_row_exact c u e).mp he).1.2.1
+    · apply parents_admit
+      · rw [order]
+        exact ih.forest
+      · intro e he
+        obtain ⟨leg,inside⟩ := (link_row_exact c u e).mp he
+        have origin := (c.edgeSound e inside).2.2
+        exact ⟨by rw [unique_src g shape origin leg]; simp,origin,inside⟩
+    · intro v hv e he
+      apply (mem _).mpr
+      rcases List.mem_append.mp hv with old | same
+      · exact .inl (ih.closed _ old _ he)
+      · have eq := List.mem_singleton.mp same
+        subst v
+        exact .inr ⟨e,he,rfl⟩
+
+theorem link_closed {g : CSR} {c : Component g} {start goal : Nat}
+    {done : List Nat} {via : Nat → Nat} (inv : LinkInv c start done [] via)
+    (hs : c.member start) (hg : c.member goal) : goal ∈ done := by
+  obtain ⟨xs,path,inside⟩ := c.link start goal hs hg
+  have followLink : ∀ ys u, u ∈ done → Walk g u ys goal →
+      (∀ e ∈ ys, e ∈ c.inside) → goal ∈ done := by
+    intro ys
+    induction ys with
+    | nil =>
+      intro u hu h _
+      change u = goal at h
+      exact h ▸ hu
+    | cons e es ih =>
+      intro u hu h allow
+      have edge := (link_row_exact c u e).mpr ⟨h.1,allow e (by simp)⟩
+      exact ih _ (by simpa using inv.closed u hu e edge) h.2
+        (fun f hf => allow f (List.mem_cons.mpr (.inr hf)))
+  exact followLink xs start (by simpa using inv.forest.1 start rfl) path inside
+
+theorem link_finishes {g : CSR} (shape : Shape g) {c : Component g} {start goal : Nat}
+    (bound : start < g.vertices) (hs : c.member start) (hg : c.member goal)
+    (fuel : Nat) {done todo : List Nat} {via : Nat → Nat}
+    (trace : LinkQueue c start goal done todo via) (limit : g.vertices ≤ done.length + fuel) :
+    ∃ past future out, LinkQueue c start goal past future out ∧ goal ∈ past ++ future := by
+  induction fuel generalizing done todo via with
+  | zero =>
+    have inv := link_inv shape bound trace
+    have sub : done ++ todo ⊆ List.range g.vertices :=
+      fun _ h => List.mem_range.mpr (inv.valid _ h)
+    have le := inv.unique.length_le_of_subset sub
+    rw [List.length_append,List.length_range] at le
+    have empty : todo = [] := List.length_eq_zero_iff.mp (by omega)
+    subst todo
+    exact ⟨_,_,_,trace,List.mem_append.mpr (.inl (link_closed inv hs hg))⟩
+  | succ n ih =>
+    cases todo with
+    | nil =>
+      exact ⟨_,_,_,trace,List.mem_append.mpr
+        (.inl (link_closed (link_inv shape bound trace) hs hg))⟩
+    | cons u rest =>
+      by_cases h : goal ∈ done ++ (u::rest)
+      · exact ⟨_,_,_,trace,h⟩
+      · apply ih (.row trace h)
+        simp only [List.length_append,List.length_cons,List.length_nil]
+        omega
+
+def LinkOutput {g : CSR} (c : Component g) (start goal : Nat) (path : List Nat) : Prop :=
+  ∃ done todo via rev, LinkQueue c start goal done todo via ∧ goal ∈ done ++ todo ∧
+    BackTrace g c.src via (fun v => v = start) (fun e => e ∈ c.inside)
+      (done ++ todo) goal rev start ∧ path = rev.reverse
+
+theorem link_total {g : CSR} (shape : Shape g) {c : Component g} {start goal : Nat}
+    (bound : start < g.vertices) (hs : c.member start) (hg : c.member goal) :
+    ∃ path, LinkOutput c start goal path := by
+  obtain ⟨done,todo,via,trace,mem⟩ :=
+    link_finishes shape bound hs hg g.vertices .seed (by simp)
+  obtain ⟨rev,r,t⟩ := (link_inv shape bound trace).forest.2 goal mem
+  have eq : r = start := (back_sound t).1
+  subst r
+  exact ⟨_,done,todo,via,rev,trace,mem,t,rfl⟩
+
+theorem link_sound {g : CSR} {c : Component g} {start goal : Nat} {path : List Nat}
+    (out : LinkOutput c start goal path) :
+    Walk g start path goal ∧ ∀ e ∈ path, e ∈ c.inside := by
+  obtain ⟨_,_,_,_,_,_,t,rfl⟩ := out
+  exact (back_sound t).2
+
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
 #print axioms row_recurrence
@@ -2961,4 +3090,10 @@ theorem parent_prefix {g : CSR} {src parent : Nat → Nat} {done : List Nat}
 #print axioms parent_total
 #print axioms parent_exact
 #print axioms parent_prefix
+#print axioms link_row_exact
+#print axioms link_inv
+#print axioms link_closed
+#print axioms link_finishes
+#print axioms link_total
+#print axioms link_sound
 end SanguineFairSearch
