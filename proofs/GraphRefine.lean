@@ -2395,7 +2395,9 @@ theorem bfs_ordered [DecidableEq S] {m : Callbacks S A} {lim : Limits}
 theorem complete_ordered [DecidableEq S] {m : Callbacks S A} {lim : Limits}
     {b : AdmissionBuffer S A} (r : Returned m lim true b) : OrderedRanks b.entries := by
   cases r with
-  | done run _ => exact bfs_ordered run
+  | done run _ =>
+    have ord := bfs_ordered run
+    exact ord
 
 #print axioms ranked_append
 #print axioms scan_ordered
@@ -2414,4 +2416,198 @@ theorem complete_ordered [DecidableEq S] {m : Callbacks S A} {lim : Limits}
 #print axioms newBuffer_ok
 #print axioms failed_step_skips
 #print axioms at_some_lt
+
+def firstMatch (test : S → Bool) : List S → Option Nat
+  | [] => none
+  | s :: rest => if test s then some 0 else (firstMatch test rest).map Nat.succ
+
+theorem first_none (test : S → Bool) (xs : List S) :
+    firstMatch test xs = none ↔ ∀ s ∈ xs, test s = false := by
+  induction xs with
+  | nil => simp [firstMatch]
+  | cons x xs ih =>
+    cases h : test x with
+    | true => simp [firstMatch,h]
+    | false => simp [firstMatch,h,ih]
+
+theorem first_some (test : S → Bool) (xs : List S) (i : Nat)
+    (h : firstMatch test xs = some i) :
+    (∃ s, at? xs i = some s ∧ test s = true) ∧
+    ∀ j t, at? xs j = some t → test t = true → i ≤ j := by
+  induction xs generalizing i with
+  | nil => simp [firstMatch] at h
+  | cons x xs ih =>
+    cases hx : test x with
+    | true =>
+      have hi : 0 = i := by simpa [firstMatch,hx] using h
+      subst i
+      exact ⟨⟨x,rfl,hx⟩,fun _ _ _ _ => Nat.zero_le _⟩
+    | false =>
+      cases hg : firstMatch test xs with
+      | none => simp [firstMatch,hx,hg] at h
+      | some k =>
+        have hi : k+1 = i := by simpa [firstMatch,hx,hg] using h
+        subst i
+        obtain ⟨⟨s,hs,ok⟩,least⟩ := ih k hg
+        refine ⟨⟨s,hs,ok⟩,?_⟩
+        intro j t ht yes
+        cases j with
+        | zero =>
+          have eq : x = t := Option.some.inj ht
+          subst t
+          rw [hx] at yes
+          contradiction
+        | succ j => exact Nat.succ_le_succ (least j t ht yes)
+
+inductive SearchAnswer where
+  | inconclusive
+  | absent
+  | witness (id : Nat)
+  deriving DecidableEq
+
+/-- test is equality with the target for reach; for invariant it reports
+that checking the current state with a cleared failures vector yielded a
+nonempty vector. No callback evaluation on incomplete results. -/
+def searchStates (complete : Bool) (test : S → Bool) (b : AdmissionBuffer S A) :
+    SearchAnswer :=
+  if complete then
+    match firstMatch test b.states with
+    | none => .absent
+    | some id => .witness id
+  else .inconclusive
+
+theorem search_incomplete (test : S → Bool) (b : AdmissionBuffer S A) :
+    searchStates false test b = .inconclusive := rfl
+
+theorem search_absent [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {b : AdmissionBuffer S A} (r : Returned m lim true b) (test : S → Bool) :
+    searchStates true test b = .absent ↔ ∀ t n, Distance m t n → test t = false := by
+  have eq : searchStates true test b = .absent ↔ firstMatch test b.states = none := by
+    cases h : firstMatch test b.states <;> simp [searchStates,h]
+  rw [eq,first_none]
+  constructor
+  · intro h t n path
+    exact h t ((returned_reachability r t).mpr ⟨n,path⟩)
+  · intro h t ht
+    obtain ⟨n,path⟩ := (returned_reachability r t).mp ht
+    exact h t n path
+
+theorem search_shortest [DecidableEq S] [DecidableEq A]
+    {m : Callbacks S A} {lim : Limits} {b : AdmissionBuffer S A}
+    (r : Returned m lim true b) (test : S → Bool) (i : Nat)
+    (h : searchStates true test b = .witness i) :
+    ∃ s path d, at? b.states i = some s ∧ test s = true ∧
+      parentPath b.entries (rootCount m lim) (i+1) i = some path ∧
+      replayIds m b path = true ∧ path.length = d+1 ∧ Minimal m s d ∧
+      ∀ t n, Distance m t n → test t = true → d ≤ n := by
+  have hit : firstMatch test b.states = some i := by
+    cases he : firstMatch test b.states with
+    | none => simp [searchStates,he] at h
+    | some j =>
+      have eq : j = i := by simpa [searchStates,he] using h
+      rw [eq]
+  obtain ⟨⟨s,hs,yes⟩,first⟩ := first_some _ _ _ hit
+  obtain ⟨path,d,hp,hw,hl,minimal⟩ := returned_replay r i s hs
+  refine ⟨s,path,d,hs,yes,hp,hw,hl,minimal,?_⟩
+  intro t n dist ok
+  obtain ⟨j,hj,ht⟩ := List.mem_iff_getElem.mp ((returned_reachability r t).mpr ⟨n,dist⟩)
+  have hget : at? b.states j = some t := by rw [at_option,List.getElem?_eq_getElem hj,ht]
+  have order := first j t hget ok
+  have facts := return_facts r
+  have align := facts.align
+  have bi : i < b.entries.length := by omega
+  have bj : j < b.entries.length := by omega
+  have ei : at? b.entries i = some b.entries[i] := by rw [at_option,List.getElem?_eq_getElem bi]
+  have ej : at? b.entries j = some b.entries[j] := by rw [at_option,List.getElem?_eq_getElem bj]
+  have lo := minimal.2 _ (facts.minimal _ _ _ hs ei).1
+  have mid := complete_ordered r i j _ _ order ei ej
+  have hi := (facts.minimal _ _ _ hget ej).2 n dist
+  exact Nat.le_trans lo (Nat.le_trans mid hi)
+
+#print axioms first_none
+#print axioms first_some
+#print axioms search_incomplete
+#print axioms search_absent
+#print axioms search_shortest
+
+/-- A stopped root pass first refused an absent root, at full capacity. -/
+theorem root_refusal [DecidableEq S] (limit : Nat) (roots xs ys : List S)
+    (h : seedStates limit roots xs = (false,ys)) :
+    ∃ t ∈ roots, t ∉ ys ∧ limit ≠ 0 ∧ limit ≤ ys.length := by
+  induction roots generalizing xs with
+  | nil => simp [seedStates] at h
+  | cons x rest ih =>
+    cases hx : admitRoot limit xs x with
+    | none =>
+      have eq : xs = ys := by simpa [seedStates,hx] using h
+      subst ys
+      exact ⟨x,List.mem_cons_self,(root_cut_exact limit xs x).mp hx⟩
+    | some zs =>
+      have tail : seedStates limit rest zs = (false,ys) := by simpa [seedStates,hx] using h
+      obtain ⟨t,ht,refused⟩ := ih zs tail
+      exact ⟨t,List.mem_cons_of_mem _ ht,refused⟩
+
+def Refused (m : Callbacks S A) (lim : Limits) (s : S) (level : Nat)
+    (b : AdmissionBuffer S A) (slot : Nat) : Prop :=
+  ∃ a t, at? (m.actions s) slot = some a ∧ m.step s a = some t ∧
+    (full lim.edges b.edges.targets.length = true ∨
+      (full lim.edges b.edges.targets.length = false ∧ t ∉ b.states ∧
+      (full lim.depth level = true ∨ full lim.states b.states.length = true)))
+
+theorem immediate_refusal [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {s : S} {level j : Nat} {b : AdmissionBuffer S A} {a : A}
+    (ha : at? (m.actions s) j = some a)
+    (cut : classify lim b.states b.edges.targets.length level (m.step s a) = .cutEdge ∨
+      classify lim b.states b.edges.targets.length level (m.step s a) = .cutNew) :
+    Refused m lim s level b j := by
+  cases hs : m.step s a with
+  | none => simp [hs,classify] at cut
+  | some t =>
+    refine ⟨a,t,ha,hs,?_⟩
+    cases he : full lim.edges b.edges.targets.length with
+    | true => exact Or.inl rfl
+    | false =>
+      cases hf : findId t b.states with
+      | some i => simp [hs,classify,he,hf] at cut
+      | none =>
+        refine Or.inr ⟨rfl,(findId_none _ _).mp hf,?_⟩
+        cases hd : full lim.depth level <;> cases hu : full lim.states b.states.length <;>
+          simp [hs,classify,he,hf,hd,hu] at cut ⊢
+
+theorem scan_refusal [DecidableEq S] (m : Callbacks S A) (lim : Limits) (s : S)
+    (head level : Nat) (acts : List A) (out : AdmissionBuffer S A) :
+    ∀ j b, SlotsAt (m.actions s) j acts →
+      scanSlots m.step lim s head level j acts b = (false,out) →
+      ∃ k, j ≤ k ∧ Refused m lim s level out k := by
+  induction acts with
+  | nil => intro j b _ h; simp [scanSlots] at h
+  | cons a rest ih =>
+    intro j b slots scan
+    have slot : at? (m.actions s) j = some a := slots 0 a rfl
+    have tail : SlotsAt (m.actions s) (j+1) rest := by
+      intro i x hx
+      rw [show j+1+i = j+(i+1) by omega]
+      exact slots (i+1) x hx
+    have later : ∀ c, scanSlots m.step lim s head level (j+1) rest c = (false,out) →
+        ∃ k, j ≤ k ∧ Refused m lim s level out k := by
+      intro c h
+      obtain ⟨k,hk,ref⟩ := ih (j+1) c tail h
+      exact ⟨k,by omega,ref⟩
+    cases hd : classify lim b.states b.edges.targets.length level (m.step s a) with
+    | skip => exact later b (by simpa [scanSlots,hd] using scan)
+    | old i => exact later (addOld b i a j) (by simpa [scanSlots,hd] using scan)
+    | fresh t =>
+      exact later (addFresh b head level t a j) (by simpa [scanSlots,hd] using scan)
+    | cutEdge =>
+      have eq : b = out := by simpa [scanSlots,hd] using scan
+      subst out
+      exact ⟨j,Nat.le_refl _,immediate_refusal slot (Or.inl hd)⟩
+    | cutNew =>
+      have eq : b = out := by simpa [scanSlots,hd] using scan
+      subst out
+      exact ⟨j,Nat.le_refl _,immediate_refusal slot (Or.inr hd)⟩
+
+#print axioms root_refusal
+#print axioms immediate_refusal
+#print axioms scan_refusal
 end SanguineGraphRefine
