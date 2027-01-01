@@ -2940,7 +2940,7 @@ theorem unlimited_success (base : LabeledBase) (nodes : List RawNode)
   cases outcome with
   | ok out => exact ⟨out, eq⟩
   | error reason =>
-    simp only [limitedProduct, ne_eq, not_true_eq_false, false_and, if_false] at eq
+    simp only [limitedProduct, ne_eq, not_true_eq_false, false_and, ite_false] at eq
     exact False.elim (unlimited_loop _ _ _ _ _ _ eq)
 
 
@@ -2990,6 +2990,7 @@ theorem loop_counts (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
         · simp only [rowsOf, List.map_cons, List.flatten_cons, List.length_append, List.length_map,
             productRow] at ce ⊢
           rw [ce, he, Nat.add_assoc]
+          simp only [List.length_flatten, List.map_map, Function.comp_def, List.length_map]
         · rw [ct, ht, List.map_cons, List.sum_cons, countedTrials]
           split <;> omega
 
@@ -3000,7 +3001,7 @@ theorem product_counts (base : LabeledBase) (nodes : List RawNode) (lim : Limits
     out.trials = (out.queue.map (countedTrials base nodes lim)).sum := by
   unfold limitedProduct at run
   split at run
-  · contradiction
+  · simp at run
   · simpa [fairCSR] using loop_counts _ _ _ _ _ _ _ run
 
 
@@ -3152,6 +3153,42 @@ theorem no_product_acceptance_iff (b : RealInput) (tlc : Bool) (input : InputOK 
     exact Classical.byContradiction fun bad => no ⟨s,e,hr,fair,walk,bad⟩
   · rintro universal ⟨s,e,hr,fair,walk,bad⟩
     exact bad (universal s e hr fair walk)
+
+
+/-- Preserve the exact stream so the witness itself can be identified. -/
+theorem accepting_slots_refute (b : RealInput) (tlc : Bool) (input : InputOK b)
+    (q : EvalQuery) (f : FairInput) (lim : Limits) (roots : Nat) (bound : roots ≤ b.states)
+    (valid : ValidEval b.states b.count q) (ok : combinations q.nodes ≠ 0)
+    (out : Progress)
+    (run : limitedProduct (toBase b tlc q) q.nodes lim 0 roots b.states = some (.ok out))
+    (r : Nat) (hr : r < roots) (ids slots : Nat → Nat)
+    (walk : SlotWalk (toBase b tlc q) q.nodes out.queue roots r ids slots)
+    (accepted : slotAcceptance slots
+      (requiredRows b tlc q.nodes f (storedAt (toBase b tlc q) q.nodes out.queue))
+      (strongPairs b tlc f (storedAt (toBase b tlc q) q.nodes out.queue))) :
+    let base := toBase b tlc q
+    let via := fun t => (storedAt base q.nodes out.queue (slots t)).via
+    let s := stateAt out.queue ids
+    s 0 = r ∧ fairRun (baseLabels b tlc) f s via ∧ BaseWalk base s via ∧
+      ¬ semantic (asStreams (fun t => base.atom (s t))) (asStreams (fun t => base.step (via t)))
+        q.nodes (q.nodes.length - 1) 0 := by
+  let edge := storedAt (toBase b tlc q) q.nodes out.queue
+  let edges := fun t => edge (slots t)
+  have full := limitedProduct_success _ _ _ _ _ _ _ run
+  have closed := (explore_success _ _ _ _ _ _ (by intro i hi; omega) full).1
+  have get := placeholder_index _ _ _ _ _ _ full r hr
+  have path := (slots_iff_native _ _ _ roots r ids edges).mpr ⟨slots,walk,fun _ => rfl⟩
+  have src := native_source b tlc input q out.queue closed r r (by omega) get ids edges path
+  have fair := (slotAcceptance_iff b tlc q.nodes f edge slots _ src).mp accepted
+  obtain ⟨s,g,start,stored⟩ := native_decode _ _ _ closed _ _ get ids edges path
+  have h0 : out.queue[r]? = some ⟨s 0, none⟩ := by rw [start, get]
+  have eq := native_state_eq _ _ _ _ _ _ _ _ _ h0 path stored
+  obtain ⟨root,idx⟩ := last_node_exists b q valid
+  dsimp only
+  rw [eq] at fair ⊢
+  exact ⟨start,(limited_fair_product_iff (toBase b tlc q) q.nodes (baseLabels b tlc)
+    f lim 0 roots b.states _ _ (by omega) (toBase_targets b tlc q input) valid.2.2.2
+    root idx ok out run r hr s (fun t => (edges t).via) start).mp ⟨g,edges,stored,fair⟩⟩
 
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
@@ -3321,5 +3358,6 @@ theorem no_product_acceptance_iff (b : RealInput) (tlc : Bool) (input : InputOK 
 #print axioms product_fairSlots_iff
 #print axioms productAccepts_iff
 #print axioms no_product_acceptance_iff
+#print axioms accepting_slots_refute
 
 end SanguineLTL
