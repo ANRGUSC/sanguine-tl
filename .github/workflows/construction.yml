@@ -1,0 +1,44 @@
+name: Graph construction
+on:
+  push:
+    branches: [research/graph-construction]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install and verify Blood 0.0.28
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o blood.tar.gz
+          echo '6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  blood.tar.gz' | sha256sum -c -
+          mkdir blood-sdk
+          tar -xzf blood.tar.gz -C blood-sdk
+          echo "$PWD/blood-sdk" >> "$GITHUB_PATH"
+      - name: Record versions
+        run: |
+          uname -m
+          clang --version
+          rustc --version
+          blood --version
+          /usr/bin/time -f '%M KiB' true
+      - name: Resolve dependencies and check workspace
+        run: |
+          blood pkg fetch
+          blood check --frozen
+      - name: Native tests
+        run: BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native --show-output
+      - name: Exercise owned graphs and reject a skipped ID
+        run: |
+          blood build --release --frozen bench.protocol.main -o /tmp/protocol
+          for mode in dense direct; do
+            printf '3 1 2 1 1 1 2 0 2 0 0' | /tmp/protocol "$mode" | grep -x 'labels 000'
+            printf '3 1 2 2 1 1 0 1 0' | /tmp/protocol "$mode" > /tmp/invalid
+            test ! -s /tmp/invalid
+          done
+          python3 scripts/plan_oracle.py /tmp/protocol

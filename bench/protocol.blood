@@ -135,7 +135,9 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
             }
             return
         }
-        if args.len() == 1 && args[0] == "safety" {
+        if args.len() == 1 && (args[0] == "safety" || args[0] == "dense" || args[0] == "direct") {
+            let dense = args[0] == "dense"
+            let direct = args[0] == "direct"
             let atoms: Vec<Vec<bool>> = [goal.clone()]
             let formula: Vec<sanguine.CtlNode> = [.Atom(0), .AG(0)]
             let query = sanguine.LtlQuery {
@@ -144,7 +146,13 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
             let first: Vec<bool> = []
             for rep in 0u64..4u64 {
                 let start = std.sys.Clock.now()
-                let graph = sanguine.explore(spec, sanguine.Limits {})
+                let graph = if direct {
+                    sanguine.research_direct(spec.model.offsets, spec.model.targets)
+                } else if dense {
+                    sanguine.research_dense(spec, n)
+                } else {
+                    sanguine.explore(spec, sanguine.Limits {})
+                }
                 let build_ns = std.sys.Clock.now() - start
                 if !same_rows(graph, spec.model, n) { return }
                 let t = std.sys.Clock.now()
