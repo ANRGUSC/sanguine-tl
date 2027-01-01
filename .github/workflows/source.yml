@@ -1,0 +1,88 @@
+name: Source checks
+on:
+  push:
+    branches: [research/extraction-proofs]
+permissions:
+  contents: read
+jobs:
+  extraction:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: ANRGUSC/stateright-tl
+          ref: e6d83b64e4f4c5cafd7e2cd5a46ccf127bbbfcdf
+          path: upstream-srtl
+          persist-credentials: false
+      - name: Install and verify Blood 0.0.28
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o blood.tar.gz
+          echo '6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  blood.tar.gz' | sha256sum -c -
+          mkdir blood-sdk
+          tar -xzf blood.tar.gz -C blood-sdk
+          echo "$PWD/blood-sdk" >> "$GITHUB_PATH"
+      - name: Build graph adapter
+        run: |
+          lscpu
+          rustc --version
+          blood --version
+          blood pkg fetch
+          blood build --release --frozen wire.main -o "$RUNNER_TEMP/wire"
+          echo "SANGUINE_WORKER=$RUNNER_TEMP/wire" >> "$GITHUB_ENV"
+          echo "SRTL_ROOT=$PWD/upstream-srtl" >> "$GITHUB_ENV"
+      - name: Install pinned solver tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/solver"
+          "$RUNNER_TEMP/solver/bin/pip" install z3-solver==5.5.0.0
+          echo "Z3=$RUNNER_TEMP/solver/bin/z3" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP"
+          curl --retry 3 -fsSL https://codeload.github.com/soasme/manyan/tar.gz/936f0e21eff4ac22a2a49e8f314fd66aa0479609 -o manyan.tar.gz
+          echo "c989a92c462cffb6d7d66888ca05afe88c4727917ae2f036d9420a2be0757efe  manyan.tar.gz" | sha256sum -c -
+          mkdir source
+          tar xzf manyan.tar.gz -C source --strip-components=1
+          gcc -O2 -std=c11 source/manyan.c source/manyan-std.c -lm -pthread -o manyan
+          echo "MANYAN=$RUNNER_TEMP/manyan" >> "$GITHUB_ENV"
+      - name: Native and differential coverage
+        run: |
+          blood check --frozen
+          BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native --show-output
+          blood build --release --frozen bench.protocol.main -o "$RUNNER_TEMP/plans"
+          python3 scripts/plan_oracle.py "$RUNNER_TEMP/plans"
+          python3 pilot/generate.py --check
+          python3 -m unittest discover -s pilot -v
+          python3 -m unittest discover -s scripts
+      - name: Build both native channel variants
+        run: |
+          blood build --release --frozen extraction.main -o "$RUNNER_TEMP/channel"
+          cp extraction/channel.blood "$RUNNER_TEMP/source.blood"
+          sed -i 's/data \&\& fresh/data/' extraction/channel.blood
+          blood build --release --frozen extraction.main -o "$RUNNER_TEMP/fault"
+          cp "$RUNNER_TEMP/source.blood" extraction/channel.blood
+          echo "CHANNEL=$RUNNER_TEMP/channel" >> "$GITHUB_ENV"
+          echo "CHANNEL_FAULT=$RUNNER_TEMP/fault" >> "$GITHUB_ENV"
+      - name: Extraction, exhaustive differential and backend trials
+        run: python3 pilot/source_trials.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: source-results
+          path: source-results.json
+      - uses: actions/checkout@v6
+        with:
+          repository: ANRGUSC/stateright-frontends
+          ref: 75fdab14f9895d386c04e277931cab4b44606fdd
+          path: upstream-fe
+          persist-credentials: false
+      - name: Compare three engines with the same submitted rows
+        run: |
+          cargo build --locked --release --manifest-path upstream-fe/engine/Cargo.toml
+          cargo build --locked --release --manifest-path upstream-fe/engine-upstream/Cargo.toml
+          export SRTL_ENGINE="$PWD/upstream-fe/engine/target/release/stateright-engine"
+          export UPSTREAM_ENGINE="$PWD/upstream-fe/engine-upstream/target/release/stateright-upstream"
+          export FRONTENDS_PYTHON="$PWD/upstream-fe/python"
+          python3 -m unittest discover -s adapter -v

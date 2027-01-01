@@ -1,0 +1,16 @@
+namespace extraction
+
+fn step(s: Vec<u64>, event: u64) -> Vec<u64> {
+    let data = event == 0u64
+    let ack = event == 1u64
+    let fresh = s[0] == s[1]
+    let deliver = data && fresh
+    let received = if deliver { s[1] + 1u64 } else { s[1] }
+    let pending = s[0] < s[1]
+    let advance = ack && pending
+    let sent = if advance { s[0] + 1u64 } else { s[0] }
+    let limit = sent + 1u64
+    let duplicate = limit < received
+    let bad = if duplicate { 1u64 } else { 0u64 }
+    [sent, received, bad]
+}
