@@ -32,7 +32,7 @@ theorem findId_none [DecidableEq S] (s : S) (xs : List S) :
   | cons x xs ih =>
     by_cases h : s = x
     · simp [findId, h]
-    · cases hq : findId s xs <;> simp [findId, h, hq] at *
+    · cases hq : findId s xs <;> simp [findId, h, hq] at * <;> assumption
 
 theorem findId_at [DecidableEq S] (s : S) (xs : List S) (i : Nat)
     (h : findId s xs = some i) : at? xs i = some s ∧ i < xs.length := by
@@ -129,7 +129,10 @@ theorem intern_unique [DecidableEq S] (xs : List S) (s : S) (nd : xs.Nodup) :
   | some i => simpa [intern, h] using nd
   | none =>
     have hn := (findId_none s xs).mp h
-    simp [intern, h, List.nodup_append, nd, hn]
+    simp [intern, h, List.nodup_append, nd]
+    intro a ha eq
+    subst a
+    exact hn ha
 
 /-- The root loop tests equality BEFORE the state cap, so a duplicate at
 exactly-full capacity is not a genuine cut. none denotes a refused root. -/
@@ -149,10 +152,11 @@ theorem root_cut_exact [DecidableEq S] (limit : Nat) (xs : List S) (s : S) :
   cases hq : findId s xs with
   | some i =>
     have hm : s ∈ xs := by
-      by_contra hn
-      have hh := (findId_none s xs).mpr hn
-      rw [hq] at hh
-      cases hh
+      by_cases hp : s ∈ xs
+      · exact hp
+      · have hh := (findId_none s xs).mpr hp
+        rw [hq] at hh
+        cases hh
     simp [admitRoot, hq, hm]
   | none =>
     have hm := (findId_none s xs).mp hq
@@ -184,7 +188,10 @@ theorem root_admission_bounded [DecidableEq S] (limit : Nat) (xs ys : List S) (s
           simp only [List.length_append, List.length_cons, List.length_nil]
           omega
       · apply propext
-        simp [List.nodup_append, hn]
+        simp [List.nodup_append]
+        intro _ a ha eq
+        subst a
+        exact hn ha
 
 /-- End offsets arise by appending actual edge counts in nondecreasing
 order. At initialization a single zero is the only boundary. -/
@@ -275,6 +282,180 @@ theorem padding (k : Nat) (b : EdgeBuffer A) (h : BufferOK b b.targets.length) :
       (padRows k c).slots = b.slots
     have he : c.offsets.length = b.offsets.length + 1 := by simp [c, closeRow]
     exact ⟨hok,by omega,ht,ha,hs⟩
+
+/-- Ghost ranks are attached to parent metadata in the mathematical table.
+Blood records parent, incoming edge and original slot in aligned arrays. -/
+structure ParentEntry where
+  parent : Nat
+  incoming : Nat
+  slot : Nat
+  rank : Nat
+
+def ParentOK (roots : Nat) (entries : List ParentEntry) : Prop :=
+  ∀ i e, at? entries i = some e →
+    if i < roots then e.parent = i ∧ e.rank = 0
+    else e.parent < i ∧ ∃ p, at? entries e.parent = some p ∧ e.rank = p.rank + 1
+
+/-- Source path walks backwards and reverses. Appending on the recursive
+return is equivalent to that reversal. Fuel is at least the initial ID+1;
+the parent-decrease guard is tested, not assumed by the implementation. -/
+def parentPath (entries : List ParentEntry) (roots : Nat) : Nat → Nat → Option (List Nat)
+  | 0, _ => none
+  | fuel+1, i =>
+    match at? entries i with
+    | none => none
+    | some e =>
+      if i < roots then some [i]
+      else if e.parent < i then
+        (parentPath entries roots fuel e.parent).map (fun xs => xs ++ [i])
+      else none
+
+/-- Every adjacent pair of a constructed path matches the actual stored
+parent, hence the incoming edge and slot can be linked by CSR invariants. -/
+inductive ParentWalk (entries : List ParentEntry) (roots : Nat) :
+    List Nat → Nat → Prop where
+  | root {i e} : at? entries i = some e → i < roots →
+      ParentWalk entries roots [i] i
+  | step {i e xs} : at? entries i = some e → roots ≤ i →
+      ParentWalk entries roots xs e.parent →
+      ParentWalk entries roots (xs ++ [i]) i
+
+theorem parent_path_exact (entries : List ParentEntry) (roots : Nat)
+    (ok : ParentOK roots entries) (fuel : Nat) :
+    ∀ i e, i < fuel → at? entries i = some e →
+      ∃ xs, parentPath entries roots fuel i = some xs ∧
+        ParentWalk entries roots xs i ∧ xs.length = e.rank + 1 := by
+  induction fuel with
+  | zero => intro i e hi; omega
+  | succ fuel ih =>
+    intro i e hi he
+    have hvalid := ok i e he
+    by_cases hr : i < roots
+    · have hv : e.parent = i ∧ e.rank = 0 := by simpa [hr] using hvalid
+      have hz := hv.2
+      exact ⟨[i],by simp [parentPath, he, hr],.root he hr,by simp [hz]⟩
+    · have hp : e.parent < i ∧ ∃ p, at? entries e.parent = some p ∧ e.rank = p.rank + 1 := by
+        simpa [hr] using hvalid
+      obtain ⟨p, hpget, hrank⟩ := hp.2
+      obtain ⟨xs, hpath, hwalk, hlen⟩ := ih e.parent p (by omega) hpget
+      refine ⟨xs ++ [i], ?_, .step he (by omega) hwalk, ?_⟩
+      · simp [parentPath, he, hr, hp.1, hpath]
+      · simp only [List.length_append, List.length_cons, List.length_nil]
+        omega
+
+theorem parent_walk_last {entries : List ParentEntry} {roots i : Nat} {xs : List Nat}
+    (h : ParentWalk entries roots xs i) : xs.getLast? = some i := by
+  cases h <;> simp
+
+/-- Guard priority of source lines 75–97: failed model step skips;
+successful step checks edge capacity before lookup; for unseen target
+only, check depth and state capacities. -/
+structure Limits where
+  states : Nat
+  edges : Nat
+  depth : Nat
+
+def full (limit used : Nat) : Bool := decide (limit ≠ 0 ∧ limit ≤ used)
+
+inductive Decision (S : Type) where
+  | skip
+  | cutEdge
+  | cutNew
+  | old (i : Nat)
+  | fresh (s : S)
+  deriving DecidableEq
+
+def classify [DecidableEq S] (lim : Limits) (xs : List S) (edgeCount level : Nat) :
+    Option S → Decision S
+  | none => .skip
+  | some s =>
+    if full lim.edges edgeCount then .cutEdge
+    else match findId s xs with
+      | some i => .old i
+      | none =>
+        if full lim.depth level || full lim.states xs.length
+        then .cutNew else .fresh s
+
+theorem failed_step_skips [DecidableEq S] (lim : Limits) (xs : List S)
+    (edgeCount level : Nat) :
+    classify lim xs edgeCount level none = .skip := rfl
+
+theorem edge_cut_precedes_lookup [DecidableEq S] (lim : Limits) (xs : List S)
+    (s : S) (edgeCount level : Nat) (h : full lim.edges edgeCount = true) :
+    classify lim xs edgeCount level (some s) = .cutEdge := by
+  simp [classify, h]
+
+theorem old_at_depth_cap [DecidableEq S] (lim : Limits) (xs : List S) (s : S)
+    (edgeCount level i : Nat) (he : full lim.edges edgeCount = false)
+    (hi : findId s xs = some i) :
+    classify lim xs edgeCount level (some s) = .old i := by
+  simp [classify, he, hi]
+
+theorem new_target_cut_exact [DecidableEq S] (lim : Limits) (xs : List S)
+    (s : S) (edgeCount level : Nat) (he : full lim.edges edgeCount = false)
+    (hi : findId s xs = none) :
+    classify lim xs edgeCount level (some s) = .cutNew ↔
+      full lim.depth level = true ∨ full lim.states xs.length = true := by
+  cases hd : full lim.depth level <;> cases hs : full lim.states xs.length <;>
+    simp [classify, he, hi, hd, hs]
+
+theorem fresh_rank_bound (lim : Limits) (xsLength edgeCount level : Nat)
+    (he : full lim.edges edgeCount = false)
+    (hs : full lim.states xsLength = false)
+    (hd : full lim.depth level = false) :
+    Bounded lim.edges (edgeCount+1) ∧ Bounded lim.states (xsLength+1) ∧
+      Bounded lim.depth (level+1) := by
+  have next (limit used : Nat) (h : full limit used = false) : Bounded limit (used+1) := by
+    by_cases hz : limit = 0
+    · exact Or.inl hz
+    · have hn : ¬ (limit ≤ used) := by simpa [full, hz] using h
+      exact Or.inr (by omega)
+  exact ⟨next lim.edges edgeCount he, next lim.states xsLength hs, next lim.depth level hd⟩
+
+/-- A single normal successful edge append, including state ID, metadata,
+slot and rank chosen by the preceding source guard. This is an explicit
+local state update; the loop invariants must establish its precondition. -/
+structure AdmissionBuffer (S A : Type) where
+  states : List S
+  entries : List ParentEntry
+  edges : EdgeBuffer A
+
+def addOld (b : AdmissionBuffer S A) (i : Nat) (a : A) (j : Nat) :
+    AdmissionBuffer S A := { b with edges := emit b.edges i a j }
+
+def addFresh (b : AdmissionBuffer S A) (head level : Nat) (s : S) (a : A) (j : Nat) :
+    AdmissionBuffer S A :=
+  let ent : ParentEntry := ⟨head, b.edges.targets.length, j, level+1⟩
+  ⟨b.states ++ [s], b.entries ++ [ent], emit b.edges b.states.length a j⟩
+
+theorem fresh_parent_metadata (b : AdmissionBuffer S A) (head level : Nat)
+    (s : S) (a : A) (j : Nat) (align : b.states.length = b.entries.length) :
+    at? (addFresh b head level s a j).states b.states.length = some s ∧
+    at? (addFresh b head level s a j).entries b.states.length =
+      some ⟨head, b.edges.targets.length, j, level+1⟩ := by
+  constructor
+  · exact at_append_new b.states s
+  · unfold addFresh
+    rw [align]
+    exact at_append_new b.entries _
+
+theorem fresh_buffer_ok (b : AdmissionBuffer S A) (last head level : Nat)
+    (s : S) (a : A) (j : Nat) (align : b.states.length = b.entries.length)
+    (h : BufferOK b.edges last) :
+    BufferOK (addFresh b head level s a j).edges last ∧
+      (addFresh b head level s a j).states.length = (addFresh b head level s a j).entries.length := by
+  exact ⟨emit_ok b.edges last b.states.length a j h,
+    by simp [addFresh, align]⟩
+
+#print axioms edge_cut_precedes_lookup
+#print axioms old_at_depth_cap
+#print axioms new_target_cut_exact
+#print axioms fresh_rank_bound
+#print axioms fresh_parent_metadata
+#print axioms fresh_buffer_ok
+
+#print axioms parent_path_exact
+#print axioms parent_walk_last
 
 #print axioms intern_lookup
 #print axioms intern_unique
