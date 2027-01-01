@@ -1,0 +1,32 @@
+name: Lean core proofs
+on:
+  push:
+    branches: [research/lean-core]
+  pull_request:
+    paths:
+      - 'proofs/**'
+      - '.github/workflows/lean-core.yml'
+permissions:
+  contents: read
+jobs:
+  lean:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install pinned Lean
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y elan
+          elan toolchain install leanprover/lean4:v4.36.0
+      - name: Kernel-check all modules and audit axioms
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in proofs/*.lean; do
+            echo "Checking $f"
+            elan run leanprover/lean4:v4.36.0 lean -DwarningAsError=true "$f" | tee -a "$RUNNER_TEMP/lean-core.log"
+          done
+          ! grep -E 'sorryAx|^axiom ' "$RUNNER_TEMP/lean-core.log"
