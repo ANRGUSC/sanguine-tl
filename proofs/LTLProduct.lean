@@ -1332,15 +1332,17 @@ theorem weak_temporal_iff (active taken : Stream) :
   constructor
   · rintro h ⟨start, hact⟩ i
     obtain ⟨j, hj, hit⟩ := h (max start i)
-    exact ⟨j, by omega, hit.resolve_left (not_not.mpr (hact j (by omega)))⟩
+    exact ⟨j, by omega, hit.resolve_left (fun neg => neg (hact j (by omega)))⟩
   · intro h i
     by_cases live : ∀ t, i ≤ t → active t
     · obtain ⟨j, hj, ht⟩ := h ⟨i, live⟩ i
       exact ⟨j, hj, Or.inr ht⟩
-    · by_contra hn
+    · apply Classical.byContradiction
+      intro hn
       apply live
       intro t ht
-      by_contra inactive
+      apply Classical.byContradiction
+      intro inactive
       exact hn ⟨t, ht, Or.inl inactive⟩
 
 theorem weak_row_infinite (base : List CompletedEdge) (row : Nat → Prop)
@@ -1349,6 +1351,120 @@ theorem weak_row_infinite (base : List CompletedEdge) (row : Nat → Prop)
       ((∃ start, ∀ t, start ≤ t → enabled base row (run t).source) →
          InfOften (fun t => edgeTaken row (run t))) :=
   weak_temporal_iff _ _
+
+/-! LTL product row enumeration. Stateright-TL Product.lean Covered
+and successors_loop_spec supply the processed-row argument. The Blood
+inner index is the entire guess range. Pairs retain the completed edge ID
+to distinguish parallel edges, and initial keys carry no expected word. -/
+
+structure LabeledBase where
+  outgoing : Nat → List Nat
+  target : Nat → Nat
+  atom : Nat → Nat → Bool
+  step : Nat → Nat → Bool
+
+structure Vertex where
+  state : Nat
+  expected : Option Nat
+  deriving DecidableEq
+
+def compatible (nodes : List RawNode) (v : Vertex) (values : Nat → Bool) : Bool :=
+  match v.expected with
+  | none => !values (nodes.length - 1)
+  | some x => decide (x = currentWord nodes values)
+
+def trialOK (base : LabeledBase) (nodes : List RawNode) (v : Vertex) (trial : Nat × Nat) :=
+  compatible nodes v
+    (evalValues (base.atom v.state) (base.step trial.1) nodes trial.2)
+
+def candidatePairs (base : LabeledBase) (nodes : List RawNode) (v : Vertex) :=
+  (base.outgoing v.state).flatMap fun e =>
+    (List.range (combinations nodes)).map (fun g => (e, g))
+
+def productRow (base : LabeledBase) (nodes : List RawNode) (v : Vertex) :=
+  (candidatePairs base nodes v).filter (trialOK base nodes v)
+
+theorem productRow_spec (base : LabeledBase) (nodes : List RawNode)
+    (v : Vertex) (e g : Nat) :
+    (e,g) ∈ productRow base nodes v ↔
+      e ∈ base.outgoing v.state ∧ g < combinations nodes ∧
+      trialOK base nodes v (e,g) = true := by
+  simp [productRow, candidatePairs, and_assoc]
+
+theorem candidatePairs_count (base : LabeledBase) (nodes : List RawNode) (v : Vertex) :
+    (candidatePairs base nodes v).length = (base.outgoing v.state).length * combinations nodes := by
+  unfold candidatePairs
+  generalize base.outgoing v.state = edges
+  induction edges with
+  | nil => simp
+  | cons e es ih => simp [ih, Nat.succ_mul]
+
+def successor (base : LabeledBase) (trial : Nat × Nat) : Vertex :=
+  ⟨base.target trial.1, some trial.2⟩
+
+theorem placeholder_not_target (base : LabeledBase) (trial : Nat × Nat) (s : Nat) :
+    successor base trial ≠ ⟨s, none⟩ := by
+  simp [successor]
+
+def projectedVertex (s g : Nat → Nat) : Nat → Vertex
+  | 0 => ⟨s 0, none⟩
+  | t+1 => ⟨s (t+1), some (g t)⟩
+
+theorem projected_state (s g : Nat → Nat) (t : Nat) :
+    (projectedVertex s g t).state = s t := by
+  cases t <;> rfl
+
+def BaseWalk (base : LabeledBase) (s e : Nat → Nat) : Prop :=
+  ∀ t, e t ∈ base.outgoing (s t) ∧ base.target (e t) = s (t+1)
+
+def RowWalk (base : LabeledBase) (nodes : List RawNode) (s e g : Nat → Nat) : Prop :=
+  ∀ t, (e t, g t) ∈ productRow base nodes (projectedVertex s g t) ∧
+    successor base (e t,g t) = projectedVertex s g (t+1)
+
+theorem row_walk_iff (base : LabeledBase) (nodes : List RawNode) (s e g : Nat → Nat) :
+    RowWalk base nodes s e g ↔
+      BaseWalk base s e ∧ (∀ t, g t < combinations nodes) ∧
+      (edgeValues (fun t => base.atom (s t)) (fun t => base.step (e t)) nodes g 0
+        (nodes.length - 1) = false) ∧
+      ∀ t, g t = currentWord nodes
+        (edgeValues (fun j => base.atom (s j)) (fun j => base.step (e j)) nodes g (t+1)) := by
+  constructor
+  · intro run
+    have row (t : Nat) := (productRow_spec _ _ _ _ _).mp (run t).1
+    refine ⟨?_, fun t => (row t).2.1, ?_, ?_⟩
+    · intro t
+      exact ⟨by simpa [projected_state] using (row t).1, congrArg Vertex.state (run t).2⟩
+    · simpa [trialOK, compatible, projectedVertex, edgeValues] using (row 0).2.2
+    · intro t
+      simpa [trialOK, compatible, projectedVertex, edgeValues] using (row (t+1)).2.2
+  · rintro ⟨walk, bound, init, step⟩ t
+    refine ⟨(productRow_spec _ _ _ _ _).mpr ⟨?_, bound t, ?_⟩, ?_⟩
+    · rw [projected_state]
+      exact (walk t).1
+    · cases t with
+      | zero => simpa [trialOK, compatible, projectedVertex, edgeValues] using init
+      | succ t => simpa [trialOK, compatible, projectedVertex, edgeValues] using step t
+    · simp [successor, projectedVertex, (walk t).2]
+
+def RowJustice (base : LabeledBase) (nodes : List RawNode) (s e g : Nat → Nat) : Prop :=
+  let v := edgeValues (fun t => base.atom (s t)) (fun t => base.step (e t)) nodes g
+  ∀ i ∈ justiceIds nodes,
+    InfOften (fun t => (bitMask (trackedIds nodes) i &&& justiceWord nodes (v t)) ≠ 0)
+
+theorem row_accepting_iff (base : LabeledBase) (nodes : List RawNode)
+    (s e : Nat → Nat) (na ne : Nat) (well : NodesSpec na ne 0 nodes)
+    (root : RawNode) (idx : nodes[nodes.length - 1]? = some root) (ok : combinations nodes ≠ 0) :
+    (∃ g, RowWalk base nodes s e g ∧ RowJustice base nodes s e g) ↔
+      BaseWalk base s e ∧
+      ¬ semantic (asStreams (fun t => base.atom (s t))) (asStreams (fun t => base.step (e t)))
+        nodes (nodes.length - 1) 0 := by
+  rw [← packed_trace_iff _ _ _ na ne _ root well idx ok]
+  constructor
+  · rintro ⟨g, walk, just⟩
+    obtain ⟨bw, hg, init, matchesNext⟩ := (row_walk_iff _ _ _ _ _).mp walk
+    exact ⟨bw, g, hg, init, matchesNext, just⟩
+  · rintro ⟨bw, g, hg, init, matchesNext, just⟩
+    exact ⟨g, (row_walk_iff _ _ _ _ _).mpr ⟨bw, hg, init, matchesNext⟩, just⟩
 
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
@@ -1431,5 +1547,11 @@ theorem weak_row_infinite (base : List CompletedEdge) (row : Nat → Prop)
 #print axioms rowActive_spec
 #print axioms weak_temporal_iff
 #print axioms weak_row_infinite
+#print axioms productRow_spec
+#print axioms candidatePairs_count
+#print axioms placeholder_not_target
+#print axioms projected_state
+#print axioms row_walk_iff
+#print axioms row_accepting_iff
 
 end SanguineLTL
