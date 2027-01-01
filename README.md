@@ -4,6 +4,23 @@ Sanguine-TL is a research project at USC ANRG on temporal model checking for [Bl
 
 The project builds on experience with [Stateright-TL](https://github.com/ANRGUSC/stateright-tl) and the [Stateright Frontends Blood client](https://github.com/ANRGUSC/stateright-frontends/tree/main/blood). The native prototype has no implementation-level proof.
 
+## Model check code in other languages with Stateright Frontends
+
+**Use [Stateright Frontends](https://github.com/ANRGUSC/stateright-frontends) to run Sanguine-TL as a model-checking backend for code written in Go, C, C++, Java, Python, JavaScript and TypeScript.** Blood and Rattle frontends are also available. You do not need to rewrite the implementation in Blood: write a finite-state verification harness using the client library for your language, call the implementation's transition functions, and explicitly enumerate initial states, enabled actions, successor snapshots, properties and fault or fairness choices. The frontend sends the resulting state graph and proposition valuations to Sanguine-TL using a versioned protocol and translates returned witnesses into replayable paths or cycles.
+
+- [Frontend repository, language examples and installation](https://github.com/ANRGUSC/stateright-frontends)
+- [Interactive tutorials and language documentation](https://anrgusc.github.io/stateright-frontends/)
+- [Native Sanguine bridge and installation prerequisites](adapter/README.md)
+- [Explicit Sanguine-TL backend integration](https://github.com/ANRGUSC/stateright-frontends/pull/25)
+
+With a Frontends checkout containing the explicit backend integration, install the optional native worker using `bash tools/install-sanguine.sh /path/to/sanguine-tl` and add its bin directory to PATH. Select `backend="sanguine-tl"` in Python (or the corresponding language-specific option) rather than masquerading as Stateright-TL:
+
+```sh
+python3 python/channel.py sanguine-tl Terminal 4 0
+```
+
+Sanguine-TL can check invariants, reachability, recovery, LTL, CTL* and supported fairness assumptions on the submitted model. Limits or unsupported requests are inconclusive; a model-checking result is only as sound as the harness's finite state representation and environment assumptions. The standalone TLA+ frontend uses a separate Rust integration.
+
 ## Run the prototype
 
 Use Linux x86-64, Blood 0.0.28 with its adjacent std-store, Git, Clang 16+, Python 3.10+ and a recent stable Rust compiler. The [native workflow](.github/workflows/native.yml) pins the Blood archive by SHA-256. From this checkout run
