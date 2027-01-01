@@ -357,7 +357,7 @@ theorem classify_accept (inside : List Nat) (required : List Row)
         rw [hr] at all
         cases all
       constructor
-      · intro hh; simp [hr] at hh
+      · intro hh; simp at hh
       · intro hh; exact False.elim (no hh.2.1)
     | true =>
       have yes : ∀ row ∈ required, Hit inside row :=
@@ -387,7 +387,7 @@ theorem classify_accept (inside : List Nat) (required : List Row)
       cases hb : pairs.any (badPair inside) with
       | false =>
         have ok := pairsCorrect.mp hb
-        exact ⟨fun _ => ⟨ne,yes,ok⟩,fun _ => by simp [hr,hb]⟩
+        exact ⟨fun _ => ⟨ne,yes,ok⟩,fun _ => rfl⟩
       | true =>
         have no : ¬ ∀ pair ∈ pairs, Hit inside pair.1 → Hit inside pair.2 := by
           intro h
@@ -395,7 +395,7 @@ theorem classify_accept (inside : List Nat) (required : List Row)
           rw [hb] at contra
           cases contra
         constructor
-        · intro hh; simp [hr,hb] at hh
+        · intro hh; simp at hh
         · intro hh; exact False.elim (no hh.2.2)
 
 /-- A component containing the recurrent support of a fair run cannot be
@@ -729,6 +729,101 @@ theorem accepted_component_witness {g : CSR} {keep : Row} (p : FrozenPartition g
     inside r u xs required pairs hr hx ⟨⟨r,hr,xs,hx⟩,lu⟩ ok.1
     (fun _ he' => he') ok.2.1 ok.2.2
 
+/- Stateright-TL Accept.lean core_eventually, Persistent.safe, and
+   Replay.lean fair_class_spec reason about stable suffixes and lasso
+   fairness. Here a single closed interval of an arbitrary fair run
+   realizes its entire recurring edge support, without periodicity. -/
+theorem segment_mem (edge : Nat → Nat) (i k j : Nat)
+    (lo : i ≤ j) (hi : j < i+k) : edge j ∈ Segment edge i k := by
+  induction k generalizing i with
+  | zero => omega
+  | succ k ih =>
+    rw [Segment]
+    by_cases h : j = i
+    · subst j
+      exact List.mem_cons.mpr (.inl rfl)
+    · exact List.mem_cons.mpr (.inr (ih (i+1) (by omega) (by omega)))
+
+theorem finite_cover (edge : Nat → Nat) (bound start : Nat) :
+    ∃ stop, start < stop ∧ ∀ e, e < bound → Recurring edge e →
+      ∃ j, start ≤ j ∧ j < stop ∧ edge j = e := by
+  induction bound with
+  | zero => exact ⟨start+1,by omega,fun e he => False.elim (Nat.not_lt_zero _ he)⟩
+  | succ m ih =>
+    obtain ⟨k,hk,cover⟩ := ih
+    by_cases h : Recurring edge m
+    · obtain ⟨j,hj,eq⟩ := h k
+      refine ⟨j+1,by omega,?_⟩
+      intro e he hr
+      by_cases same : e = m
+      · exact ⟨j,by omega,by omega,eq.trans same.symm⟩
+      obtain ⟨i,hi,lt,atI⟩ := cover e (by omega) hr
+      exact ⟨i,hi,by omega,atI⟩
+    · refine ⟨k,hk,?_⟩
+      intro e he hr
+      have ne : e ≠ m := fun eq => h (eq ▸ hr)
+      exact cover e (by omega) hr
+
+theorem segment_index (edge : Nat → Nat) (i k e : Nat)
+    (h : e ∈ Segment edge i k) : ∃ j, i ≤ j ∧ j < i+k ∧ edge j = e := by
+  induction k generalizing i with
+  | zero => simp [Segment] at h
+  | succ k ih =>
+    rw [Segment] at h
+    rcases List.mem_cons.mp h with first | tail
+    · exact ⟨i,by omega,by omega,first.symm⟩
+    obtain ⟨j,lo,hi,eq⟩ := ih (i+1) tail
+    exact ⟨j,by omega,by omega,eq⟩
+
+theorem closed_support {g : CSR} (r : Run g) :
+    ∃ n k, 0 < k ∧ r.vertex (n+k) = r.vertex n ∧
+      ∀ e, e ∈ Segment r.edge n k ↔ Recurring r.edge e := by
+  obtain ⟨a,ha⟩ := finite_cutoff r.edge g.edges
+  obtain ⟨b,hb⟩ := finite_cutoff r.vertex g.vertices
+  let n := max a b
+  have an : a ≤ n := Nat.le_max_left _ _
+  have bn : b ≤ n := Nat.le_max_right _ _
+  obtain ⟨t,nt,cover⟩ := finite_cover r.edge g.edges n
+  obtain ⟨j,tj,eq⟩ := hb n bn (r.legal n).1 t
+  refine ⟨n,j-n,by omega,?_,?_⟩
+  · rwa [show n+(j-n) = j by omega]
+  intro e
+  constructor
+  · intro mem
+    obtain ⟨i,ni,_,atI⟩ := segment_index r.edge n (j-n) e mem
+    rw [← atI]
+    exact ha i (by omega) (r.legal i).2.1
+  · intro rec
+    obtain ⟨i,_,atI⟩ := rec 0
+    have he : e < g.edges := by rw [← atI]; exact (r.legal i).2.1
+    obtain ⟨l,nl,lt,atL⟩ := cover e he rec
+    rw [← atL]
+    exact segment_mem r.edge n (j-n) l nl (by omega)
+
+theorem accepting_run_replays {g : CSR} (r : Run g) (required : List Row)
+    (pairs : List (Row × Row)) (fair : AcceptRun r required pairs) :
+    ∃ w : Witness, replay g w required pairs = true := by
+  obtain ⟨n,k,pos,closed,support⟩ := closed_support r
+  let cycle := Segment r.edge n k
+  have iffHit : ∀ row : Row, Hit cycle row ↔ InfOften (fun i => row (r.edge i) = true) := by
+    intro row
+    rw [row_recurrence r.edge g.edges (fun i => (r.legal i).2.1) row]
+    exact ⟨fun ⟨e,h,t⟩ => ⟨e,(support e).mp h,t⟩,
+      fun ⟨e,h,t⟩ => ⟨e,(support e).mpr h,t⟩⟩
+  have hc := segment_walk r n k
+  rw [closed] at hc
+  obtain ⟨root,hroot,stem,hstem⟩ := run_reachable r n
+  have ne : cycle ≠ [] := by
+    have mem : r.edge n ∈ cycle := segment_mem r.edge n k n (by omega) (by omega)
+    intro eq
+    rw [eq] at mem
+    exact List.not_mem_nil mem
+  let w : Witness := ⟨true,true,root,stem,cycle⟩
+  refine ⟨w,(replay_correct g w required pairs).mpr
+    ⟨⟨rfl,rfl,hroot,ne⟩,r.vertex n,hstem,hc,?_,?_⟩⟩
+  · exact fun row hr => (iffHit row).mpr (fair.1 row hr)
+  · exact fun p hp hit => (iffHit p.2).mpr (fair.2 p hp ((iffHit p.1).mp hit))
+
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
 #print axioms row_recurrence
@@ -763,4 +858,9 @@ theorem accepted_component_witness {g : CSR} {keep : Row} (p : FrozenPartition g
 #print axioms keep_step
 #print axioms path_inside
 #print axioms accepted_component_witness
+#print axioms segment_mem
+#print axioms finite_cover
+#print axioms segment_index
+#print axioms closed_support
+#print axioms accepting_run_replays
 end SanguineFairSearch
