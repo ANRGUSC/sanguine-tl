@@ -1,0 +1,69 @@
+variants flat flatres pair pairres wide wideres
+0 1 pairres 122.64638 103.6726 137.80512 99.83877 209.89129 137.00186
+0 4 flatres 202.73124 185.31115 250.53645 197.60657 373.07951 253.30653
+1 1 pairres 0.63758 0.59016 0.68553 0.52865 0.97667 0.63598
+1 4 flatres 1.17491 0.9224 1.18873 0.92705 1.45091 1.10518
+2 1 wideres 0.45537 0.35955 0.55129 0.28083 0.82472 0.24815
+2 4 wideres 0.83714 1.10426 1.01055 0.68855 1.216 0.63902
+vote6 1 pairres 0.04876 0.03789 0.05 0.02304 0.03042 0.04694
+vote6 4 pairres 0.08565 0.07641 0.08783 0.05921 0.07377 0.11083
+vote8 1 pairres 0.64367 0.53645 0.39007 0.32802 0.55463 0.36178
+vote8 4 pairres 1.09166 0.93733 1.01613 0.82646 1.09321 1.01171
+vote10 1 wideres 8.57652 7.72126 8.4633 7.98418 7.31154 6.02076
+vote10 4 flatres 13.62658 12.20994 15.24946 14.03498 19.60137 18.69472
+fork8 1 pairres 0.08448 0.05658 0.09043 0.04544 0.05895 0.05169
+fork8 4 pairres 0.15971 0.13316 0.20283 0.13085 0.15661 0.17527
+fork10 1 pairres 0.71247 0.6091 0.49691 0.39541 0.57449 0.57348
+fork10 4 pairres 1.36376 1.34321 1.44943 0.99909 1.35821 1.45465
+fork12 1 pair 9.27953 6.7347 4.96141 7.6816 6.35024 5.80556
+fork12 4 pair 17.7672 14.02455 12.27906 15.61228 20.4747 18.40393
+broadcast10 1 pairres 0.11688 0.05591 0.10174 0.05389 0.06832 0.09881
+broadcast10 4 flatres 0.19678 0.14012 0.18335 0.1468 0.20649 0.2294
+broadcast13 1 pair 1.88943 1.88174 0.76549 0.91346 0.98598 0.97771
+broadcast13 4 pair 3.02786 3.11624 2.22262 2.43141 2.4067 2.35494
+broadcast15 1 pairres 14.02675 12.976 7.03031 6.81983 25.36084 20.68951
+broadcast15 4 pair 23.45356 24.30324 19.1802 19.82897 47.90739 37.61707
+ring7 1 pairres 0.05011 0.03171 0.05362 0.03059 0.08458 0.03283
+ring7 4 flatres 0.10036 0.0821 0.10657 0.0824 0.14707 0.10149
+ring10 1 wideres 1.46747 0.99855 0.97226 0.93681 0.84725 0.78936
+ring10 4 wideres 2.39939 1.88164 1.92694 1.98308 1.87186 1.74295
+ring13 1 pair 23.5689 24.3528 19.05315 26.27991 33.94986 21.78117
+ring13 4 flat 46.8544 50.83979 52.06945 62.42382 81.94424 65.53495
+broadcast ridge,train-best,split-res [1.7008 3.7187 0.     1.    ] [1.0594 1.1933 2.     5.    ] [1.432  2.4582 1.     2.    ]
+fork ridge,train-best,split-res [1.0756 1.5483 5.     5.    ] [1.1195 1.5483 4.     4.    ] [1.2635 1.5404 0.     1.    ]
+mal ridge,train-best,split-res [1.1826 1.7281 2.     2.    ] [1.0522 1.1317 1.     3.    ] [1.293  1.7281 1.     1.    ]
+raft ridge,train-best,split-res [1.2097 1.3722 0.     1.    ] [1.0326 1.0664 1.     2.    ] [1.019  1.0384 1.     2.    ]
+ring ridge,train-best,split-res [1.0706 1.1868 2.     3.    ] [1.1642 1.3793 1.     2.    ] [1.1191 1.2782 1.     4.    ]
+vote ridge,train-best,split-res [1.0983 1.4057 4.     4.    ] [1.0728 1.3261 4.     4.    ] [1.3098 1.6448 1.     1.    ]
+all ridge,train-best,split-res [ 1.2071  3.7187 13.     16.    ] [ 1.0915  1.5483 13.     20.    ] [ 1.2593  2.4582  5.     11.    ]
+predictions
+0 1 wideres pairres flatres
+0 4 pairres pairres flatres
+1 1 pairres pairres flatres
+1 4 flatres pairres flatres
+2 1 pairres pairres flatres
+2 4 flatres pairres flatres
+vote6 1 pairres pairres flatres
+vote6 4 pairres pairres flatres
+vote8 1 pairres pairres flatres
+vote8 4 pairres pairres flatres
+vote10 1 pair pairres flatres
+vote10 4 pair pairres flatres
+fork8 1 pairres pairres flatres
+fork8 4 pairres pairres flatres
+fork10 1 pairres pairres flatres
+fork10 4 pairres pairres flatres
+fork12 1 pairres pairres flatres
+fork12 4 pair pairres flatres
+broadcast10 1 wide pairres flatres
+broadcast10 4 wide pairres flatres
+broadcast13 1 wide pairres flatres
+broadcast13 4 wide pairres flatres
+broadcast15 1 wide pairres flatres
+broadcast15 4 wide pairres flatres
+ring7 1 pairres pairres flatres
+ring7 4 pairres pairres flatres
+ring10 1 pairres pairres flatres
+ring10 4 pairres pairres flatres
+ring13 1 pair pairres flatres
+ring13 4 pair pairres flatres
