@@ -473,6 +473,43 @@ theorem prunePairs_preserves {g : CSR} (shape : Shape g) (r : Run g)
     exact ih (if badPair inside q then prune live inside q.1 else live)
       first rest
 
+/-- In an untouched component, the first reported cut really removes
+a retained edge. Later pairs may remove the same edge again; counting
+strict decrease only once handles the source's stale inside list. -/
+theorem prunePairs_strict (inside : List Nat) (pairs : List (Row × Row))
+    (live : Row) (m : Nat)
+    (untouched : ∀ e ∈ inside, e < m ∧ live e = true)
+    (cut : ∃ q ∈ pairs, badPair inside q = true) :
+    KeepCount (prunePairs inside live pairs) m < KeepCount live m := by
+  induction pairs generalizing live with
+  | nil =>
+    obtain ⟨q,hq,_⟩ := cut
+    exact False.elim (List.not_mem_nil hq)
+  | cons q qs ih =>
+    cases hq : badPair inside q with
+    | false =>
+      obtain ⟨p,hp,hbad⟩ := cut
+      have rest : p ∈ qs := by
+        rcases List.mem_cons.mp hp with eq | mem
+        · rw [eq,hq] at hbad
+          cases hbad
+        · exact mem
+      have result := ih live untouched ⟨p,rest,hbad⟩
+      simpa [prunePairs,hq] using result
+    | true =>
+      have active : inside.any q.1 = true := by
+        unfold badPair at hq
+        rw [Bool.and_eq_true] at hq
+        exact hq.1
+      obtain ⟨e,he,ht⟩ := (hit_iff inside q.1).mp active
+      have strict := prune_strict live inside q.1 m e (untouched e he).1 he
+        (untouched e he).2 ht
+      have mono := count_mono
+        (prunePairs inside (prune live inside q.1) qs) (prune live inside q.1) m
+        (fun x _ hx => prunePairs_subset inside qs (prune live inside q.1) x hx)
+      have result := Nat.lt_of_le_of_lt mono strict
+      simpa [prunePairs,hq] using result
+
 /-- Conditional stable-negative theorem: if the actual SCC enumeration
 supplies complete internal rows and every component is skipped, no fair
 path whose support was preserved can exist. The outer search proof must
@@ -490,10 +527,114 @@ theorem stable_negative {g : CSR} (entry : Row) (p : FrozenPartition g entry)
     fun e he => (captured c e).mpr (hc e he)
   exact support_not_skipped r required pairs fair (rows c) mem (allSkipped c)
 
+/-- Raw lengths and shape guard, before array access in Blood fair_shape.
+Partial lookups are total in the Lean model but only used semantically after
+the source's shape/header checks. -/
+structure Raw where
+  roots : Nat
+  offsets : List Nat
+  targets : List Nat
+  required : List (List Bool)
+  enabled : List (List Bool)
+  taken : List (List Bool)
+
+def Raw.decode (r : Raw) : CSR :=
+  ⟨r.offsets.length-1,r.targets.length,r.roots,
+    fun i => (r.offsets[i]?).getD 0,fun e => (r.targets[e]?).getD 0⟩
+
+def Raw.requiredRows (r : Raw) : List Row :=
+  r.required.map (fun row e => (row[e]?).getD false)
+
+def Raw.streettPairs (r : Raw) : List (Row × Row) :=
+  (r.enabled.zip r.taken).map (fun pair =>
+    (fun e => (pair.1[e]?).getD false,fun e => (pair.2[e]?).getD false))
+
+def boundedAll (n : Nat) (p : Nat → Bool) : Bool :=
+  (List.range n).all p
+
+theorem boundedAll_correct (n : Nat) (p : Nat → Bool) :
+    boundedAll n p = true ↔ ∀ i, i < n → p i = true := by
+  simp [boundedAll,List.all_eq_true]
+
+def rawShape (r : Raw) : Bool :=
+  let n := r.offsets.length-1
+  let m := r.targets.length
+  decide (r.offsets.length ≠ 0) &&
+  decide (r.roots < r.offsets.length) &&
+  decide ((r.offsets[0]?).getD 0 = 0) &&
+  decide ((r.offsets[n]?).getD 0 = m) &&
+  decide (r.enabled.length = r.taken.length) &&
+  boundedAll n (fun i => decide ((r.offsets[i]?).getD 0 ≤ (r.offsets[i+1]?).getD 0)) &&
+  r.targets.all (fun v => decide (v < n)) &&
+  r.required.all (fun a => decide (a.length = m)) &&
+  r.enabled.all (fun a => decide (a.length = m)) &&
+  r.taken.all (fun a => decide (a.length = m))
+
+def RawWellFormed (r : Raw) : Prop :=
+  r.offsets.length ≠ 0 ∧ r.roots < r.offsets.length ∧
+  (r.offsets[0]?).getD 0 = 0 ∧
+  (r.offsets[r.offsets.length-1]?).getD 0 = r.targets.length ∧
+  r.enabled.length = r.taken.length ∧
+  (∀ i, i < r.offsets.length-1 →
+    (r.offsets[i]?).getD 0 ≤ (r.offsets[i+1]?).getD 0) ∧
+  (∀ v ∈ r.targets, v < r.offsets.length-1) ∧
+  (∀ row ∈ r.required, row.length = r.targets.length) ∧
+  (∀ row ∈ r.enabled, row.length = r.targets.length) ∧
+  (∀ row ∈ r.taken, row.length = r.targets.length)
+
+theorem raw_shape_correct (r : Raw) :
+    rawShape r = true ↔ RawWellFormed r := by
+  simp only [rawShape, RawWellFormed, Bool.and_eq_true, decide_eq_true_eq,
+    boundedAll_correct, List.all_eq_true, and_assoc]
+
+theorem getD_mem (xs : List Nat) (i : Nat) (h : i < xs.length) :
+    (xs[i]?).getD 0 ∈ xs := by
+  induction xs generalizing i with
+  | nil => simp at h
+  | cons x xs ih =>
+    cases i with
+    | zero => simp
+    | succ i =>
+      have hm := ih i (by simpa using h)
+      exact List.mem_cons.mpr (Or.inr hm)
+
+/-- Header shape derives the mathematical CSR precondition rather than
+requiring arbitrary shape correctness from the caller. -/
+theorem raw_decode_shape (r : Raw) (h : RawWellFormed r) : Shape r.decode := by
+  obtain ⟨nonempty,root,head,last,_,mono,targets,_,_,_⟩ := h
+  refine ⟨?_,head,last,mono,?_⟩
+  · change r.roots ≤ r.offsets.length-1
+    omega
+  · intro e he
+    change e < r.targets.length at he
+    change (r.targets[e]?).getD 0 < r.offsets.length-1
+    exact targets _ (getD_mem r.targets e he)
+
+def replayRaw (r : Raw) (w : Witness) : Bool :=
+  if rawShape r then replay r.decode w r.requiredRows r.streettPairs else false
+
+theorem replayRaw_correct (r : Raw) (w : Witness) :
+    replayRaw r w = true ↔ RawWellFormed r ∧
+      ReplaySpec r.decode w r.requiredRows r.streettPairs := by
+  unfold replayRaw
+  cases h : rawShape r
+  · have no : ¬ RawWellFormed r := by
+      intro hw
+      have eq := (raw_shape_correct r).mpr hw
+      rw [h] at eq
+      cases eq
+    simp [no]
+  · have hw := (raw_shape_correct r).mp h
+    simp [hw,replay_correct]
+
+#print axioms raw_shape_correct
+#print axioms raw_decode_shape
+#print axioms replayRaw_correct
 #print axioms classify_accept
 #print axioms support_not_skipped
 #print axioms prunePairs_subset
 #print axioms prunePairs_preserves
+#print axioms prunePairs_strict
 #print axioms stable_negative
 #print axioms finite_cutoff
 #print axioms row_recurrence
