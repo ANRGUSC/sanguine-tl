@@ -193,7 +193,7 @@ theorem scansEdges (g : Graph S A) (m : Scope) (x : Local S A) :
   cases hx : usesStep x with
   | true => simp
   | false =>
-    simp only [Bool.false_eq_true, if_false]
+    simp only [Bool.false_eq_true, ite_false]
     constructor
     · intro h e _ sel
       rw [stateOnly x e ⟨e.src, none, e.src⟩ rfl hx]

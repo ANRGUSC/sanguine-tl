@@ -18,5 +18,6 @@ jobs:
           sudo apt-get install -y elan
           elan toolchain install leanprover/lean4:v4.36.0
           elan run leanprover/lean4:v4.36.0 lean -DwarningAsError=true proofs/Planner.lean | tee "$RUNNER_TEMP/proofs.log"
+          elan run leanprover/lean4:v4.36.0 lean -DwarningAsError=true proofs/Bounded.lean | tee -a "$RUNNER_TEMP/proofs.log"
           ! grep -E 'sorryAx|^axiom ' "$RUNNER_TEMP/proofs.log"
         shell: bash
