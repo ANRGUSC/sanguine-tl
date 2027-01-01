@@ -454,6 +454,125 @@ theorem fresh_buffer_ok (b : AdmissionBuffer S A) (last head level : Nat)
 #print axioms fresh_parent_metadata
 #print axioms fresh_buffer_ok
 
+theorem at_some_lt (xs : List S) (i : Nat) (s : S) (h : at? xs i = some s) :
+    i < xs.length := by
+  induction xs generalizing i with
+  | nil => simp [at?] at h
+  | cons x xs ih =>
+    cases i with
+    | zero => simp
+    | succ i =>
+      have hi := ih i h
+      simp only [List.length_cons]
+      omega
+
+/-- Every fresh state gets a parent carrying the source row's rank.
+The old parent-chain facts survive admission, and the new entry establishes
+the exact rank recurrence used by parent_path_exact. -/
+theorem fresh_parents_ok (b : AdmissionBuffer S A) (roots head level : Nat)
+    (s : S) (a : A) (j : Nat) (p : ParentEntry)
+    (ok : ParentOK roots b.entries)
+    (allRoots : roots ≤ b.entries.length)
+    (hhead : at? b.entries head = some p) (hlevel : p.rank = level) :
+    ParentOK roots (addFresh b head level s a j).entries := by
+  let ent : ParentEntry := ⟨head, b.edges.targets.length, j, level+1⟩
+  change ParentOK roots (b.entries ++ [ent])
+  intro i e hi
+  have hiBound := at_some_lt _ _ _ hi
+  simp only [List.length_append,List.length_cons,List.length_nil] at hiBound
+  by_cases old : i < b.entries.length
+  · have oldGet : at? b.entries i = some e := by
+      rw [at_append_left b.entries [ent] i old] at hi
+      exact hi
+    have h := ok i e oldGet
+    by_cases hr : i < roots
+    · simpa [hr] using h
+    · have hs : e.parent < i ∧ ∃ p, at? b.entries e.parent = some p ∧ e.rank = p.rank+1 := by
+        simpa [hr] using h
+      obtain ⟨q,hq,hRank⟩ := hs.2
+      have getNew : at? (b.entries ++ [ent]) e.parent = some q := by
+        rw [at_append_left b.entries [ent] e.parent (by omega)]
+        exact hq
+      simp only [ite_eq_right hr, hs.1, true_and]
+      exact ⟨q,getNew,hRank⟩
+  · have eq : i = b.entries.length := by omega
+    subst i
+    rw [at_append_new] at hi
+    have eqe : ent = e := Option.some.inj hi
+    subst e
+    have hheadBound := at_some_lt _ _ _ hhead
+    have hr : ¬ b.entries.length < roots := by omega
+    have hget : at? (b.entries ++ [ent]) head = some p := by
+      rw [at_append_left b.entries [ent] head hheadBound]
+      exact hhead
+    simp only [ite_eq_right hr]
+    exact ⟨hheadBound,p,hget,by simp [ent,hlevel]⟩
+
+/-- Every committed CSR boundary is bounded by its last edge count. -/
+theorem offsets_bounded {xs : List Nat} {last : Nat} (h : OffsetLog xs last) :
+    ∀ i a, at? xs i = some a → a ≤ last := by
+  induction h with
+  | init =>
+    intro i a hi
+    cases i with
+    | zero =>
+      change some 0 = some a at hi
+      have ha : 0 = a := Option.some.inj hi
+      omega
+    | succ i => simp [at?] at hi
+  | @snoc xs last next h hl ih =>
+    intro i a hi
+    have hb := at_some_lt _ _ _ hi
+    simp only [List.length_append,List.length_cons,List.length_nil] at hb
+    by_cases old : i < xs.length
+    · rw [at_append_left xs [next] i old] at hi
+      exact Nat.le_trans (ih i a hi) hl
+    · have eq : i = xs.length := by omega
+      subst i
+      rw [at_append_new] at hi
+      have ha := Option.some.inj hi
+      omega
+
+theorem offsets_monotone {xs : List Nat} {last : Nat} (h : OffsetLog xs last) :
+    ∀ i j a b, i ≤ j → at? xs i = some a → at? xs j = some b → a ≤ b := by
+  induction h with
+  | init =>
+    intro i j a b hij hi hj
+    have hbi := at_some_lt _ _ _ hi
+    have hbj := at_some_lt _ _ _ hj
+    have ei : i = 0 := by simp at hbi; omega
+    have ej : j = 0 := by simp at hbj; omega
+    subst i
+    subst j
+    have eq : a = b := Option.some.inj (hi.symm.trans hj)
+    omega
+  | @snoc xs last next h hlo ih =>
+    intro i j a b hij hi hj
+    have hbj := at_some_lt _ _ _ hj
+    simp only [List.length_append,List.length_cons,List.length_nil] at hbj
+    by_cases oldj : j < xs.length
+    · rw [at_append_left xs [next] i (by omega)] at hi
+      rw [at_append_left xs [next] j oldj] at hj
+      exact ih i j a b hij hi hj
+    · have ej : j = xs.length := by omega
+      subst j
+      rw [at_append_new] at hj
+      have eb := Option.some.inj hj
+      by_cases oldi : i < xs.length
+      · rw [at_append_left xs [next] i oldi] at hi
+        have hb := offsets_bounded h i a hi
+        omega
+      · have ei : i = xs.length := by omega
+        subst i
+        rw [at_append_new] at hi
+        have ea := Option.some.inj hi
+        omega
+
+#print axioms offsets_bounded
+#print axioms offsets_monotone
+
+#print axioms fresh_parents_ok
+
 #print axioms parent_path_exact
 #print axioms parent_walk_last
 
