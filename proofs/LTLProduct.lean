@@ -2651,6 +2651,131 @@ theorem slots_iff_native (base : LabeledBase) (nodes : List RawNode) (q : List V
     · rw [← eq t]
       exact (walk.2 t).2
 
+
+/-! Rows.lean row-wise fairness transport and Accept.lean justice masks
+adapted to ltl_lift and ltl_project. The completed source determines
+enabledness. The synthetic edge shares the native sentinel b.count. -/
+def ltlLift (via : Nat → Nat) (row : SanguineFair.Row) : SanguineFair.Row :=
+  fun e => row (via e)
+
+def ltlProject (b : RealInput) (tlc : Bool) (via : Nat → Nat) (edges : List Nat) :=
+  edges.map (fun e => originalID b tlc (via e))
+
+theorem project_get (b : RealInput) (tlc : Bool) (via : Nat → Nat) (edges : List Nat)
+    (i : Nat) : (ltlProject b tlc via edges)[i]? =
+      edges[i]?.map (fun e => originalID b tlc (via e)) := by
+  simp [ltlProject]
+
+def requiredRows (b : RealInput) (tlc : Bool) (nodes : List RawNode)
+    (f : FairInput) (edge : Nat → StoredEdge) : List SanguineFair.Row :=
+  (f.weak.map fun row => ltlLift (fun e => (edge e).via) (fun j =>
+    !activeAt (baseLabels b tlc) row (completedSlot b tlc j).source ||
+    takenAt (baseLabels b tlc) row j)) ++
+  ((justiceIds nodes).map fun i => fun e =>
+    decide ((bitMask (trackedIds nodes) i &&& (edge e).justice) ≠ 0))
+
+def strongPairs (b : RealInput) (tlc : Bool) (f : FairInput)
+    (edge : Nat → StoredEdge) : List (SanguineFair.Row × SanguineFair.Row) :=
+  f.strong.map fun row =>
+    (ltlLift (fun e => (edge e).via) (fun j =>
+      activeAt (baseLabels b tlc) row (completedSlot b tlc j).source),
+     ltlLift (fun e => (edge e).via) (takenAt (baseLabels b tlc) row))
+
+def slotAcceptance (slots : Nat → Nat) (required : List SanguineFair.Row)
+    (pairs : List (SanguineFair.Row × SanguineFair.Row)) : Prop :=
+  (∀ row ∈ required, InfOften (fun i => row (slots i) = true)) ∧
+  (∀ pair ∈ pairs, InfOften (fun i => pair.1 (slots i) = true) →
+    InfOften (fun i => pair.2 (slots i) = true))
+
+theorem slotAcceptance_iff (b : RealInput) (tlc : Bool) (nodes : List RawNode)
+    (f : FairInput) (edge : Nat → StoredEdge) (slots s : Nat → Nat)
+    (source : ∀ t, (completedSlot b tlc (edge (slots t)).via).source = s t) :
+    slotAcceptance slots (requiredRows b tlc nodes f edge) (strongPairs b tlc f edge) ↔
+      liftedFair (baseLabels b tlc) f s (fun t => edge (slots t)) ∧
+      storedJustice nodes (fun t => edge (slots t)) := by
+  simp only [slotAcceptance, requiredRows, strongPairs, List.forall_mem_append,
+    List.forall_mem_map, ltlLift, source, decide_eq_true_eq, liftedFair, storedJustice]
+  exact and_assoc.trans (and_congr_right fun _ => and_comm) |>.trans and_assoc.symm
+
+theorem native_source (b : RealInput) (tlc : Bool) (input : InputOK b)
+    (q : EvalQuery) (vs : List Vertex) (closed : Closed (toBase b tlc q) q.nodes vs)
+    (r start : Nat) (init : start < b.states) (get : vs[r]? = some ⟨start, none⟩)
+    (ids : Nat → Nat) (edges : Nat → StoredEdge)
+    (walk : NativeWalk (toBase b tlc q) q.nodes vs r ids edges) :
+    ∀ t, (completedSlot b tlc (edges t).via).source = stateAt vs ids t := by
+  obtain ⟨s, g, h, stored⟩ := native_decode _ _ _ closed _ _ get ids edges walk
+  have h0 : vs[r]? = some ⟨s 0, none⟩ := by rw [h, get]
+  rw [native_state_eq _ _ _ _ _ _ _ _ _ h0 walk stored]
+  have csr := (storedRun_iff _ _ _ s (fun t => (edges t).via) g).mp ⟨edges, stored⟩
+  have row := (row_walk_stored _ _ _ closed _ _ _ (List.mem_of_getElem? h0)).mp csr
+  have path := ((row_walk_iff _ _ _ _ _).mp row).1
+  have bound (t : Nat) : s t < b.states := by
+    induction t with
+    | zero => rw [h]; exact init
+    | succ t ih =>
+      rw [← (path t).2]
+      exact (completed_bounds b tlc input _ ih _ (path t).1).2.1
+  exact fun t => (completed_bounds b tlc input _ (bound t) _ (path t).1).1
+
+def slotAcceptsAt (b : RealInput) (tlc : Bool) (q : EvalQuery) (vs : List Vertex)
+    (f : FairInput) (roots r : Nat) :=
+  let edge := storedAt (toBase b tlc q) q.nodes vs
+  ∃ ids slots, SlotWalk (toBase b tlc q) q.nodes vs roots r ids slots ∧
+    slotAcceptance slots (requiredRows b tlc q.nodes f edge) (strongPairs b tlc f edge)
+
+theorem slotAcceptsAt_iff (b : RealInput) (tlc : Bool) (input : InputOK b)
+    (q : EvalQuery) (vs : List Vertex) (closed : Closed (toBase b tlc q) q.nodes vs)
+    (f : FairInput) (roots r start : Nat) (init : start < b.states)
+    (get : vs[r]? = some ⟨start, none⟩) :
+    slotAcceptsAt b tlc q vs f roots r ↔
+      acceptsAt (toBase b tlc q) q.nodes vs (baseLabels b tlc) f r := by
+  let edge := storedAt (toBase b tlc q) q.nodes vs
+  constructor
+  · rintro ⟨ids, slots, walk, acc⟩
+    have path := (slots_iff_native _ _ _ roots r ids (fun t => edge (slots t))).mpr
+      ⟨slots, walk, fun _ => rfl⟩
+    have src := native_source b tlc input q vs closed r start init get ids _ path
+    exact ⟨ids, _, path, (slotAcceptance_iff b tlc q.nodes f edge slots _ src).mp acc⟩
+  · rintro ⟨ids, edges, path, acc⟩
+    obtain ⟨slots, walk, eq⟩ := (slots_iff_native _ _ _ roots _ _ _).mp path
+    have src := native_source b tlc input q vs closed r start init get ids _ path
+    have same : (fun t => edge (slots t)) = edges := funext eq
+    refine ⟨ids, slots, walk, ?_⟩
+    have src' : ∀ t, (completedSlot b tlc (edge (slots t)).via).source = stateAt vs ids t :=
+      fun t => by rw [show edge (slots t) = edges t from eq t]; exact src t
+    apply (slotAcceptance_iff b tlc q.nodes f edge slots _ src').mpr
+    rw [same]
+    exact acc
+
+theorem successful_shape (base : LabeledBase) (nodes : List RawNode)
+    (lim : Limits) (first roots states : Nat) (out : Progress)
+    (run : limitedProduct base nodes lim first roots states = some (.ok out)) :
+    SanguineFair.Shape (fairCSR base nodes out.queue roots) := by
+  have full := limitedProduct_success _ _ _ _ _ _ _ run
+  have closed := (explore_success _ _ _ _ _ _ (by intro i hi; omega) full).1
+  obtain ⟨extra, eq⟩ := explore_prefix _ _ _ _ _ _ full
+  apply fairCSR_shape _ _ _ _ _ closed
+  rw [eq, List.length_append]
+  simp [placeholders]
+
+theorem rooted_slots_iff (b : RealInput) (tlc : Bool) (input : InputOK b)
+    (q : EvalQuery) (f : FairInput) (lim : Limits)
+    (first roots : Nat) (slice : first + roots ≤ b.states)
+    (valid : ValidEval b.states b.count q) (ok : combinations q.nodes ≠ 0)
+    (out : Progress)
+    (run : limitedProduct (toBase b tlc q) q.nodes lim first roots b.states = some (.ok out))
+    (r : Nat) (hr : r < roots) :
+    slotAcceptsAt b tlc q out.queue f roots r ↔
+      ∃ s e, s 0 = r + first ∧ fairRun (baseLabels b tlc) f s e ∧
+        BaseWalk (toBase b tlc q) s e ∧
+        ¬ semantic (asStreams (fun t => (toBase b tlc q).atom (s t)))
+          (asStreams (fun t => (toBase b tlc q).step (e t))) q.nodes (q.nodes.length - 1) 0 := by
+  have full := limitedProduct_success _ _ _ _ _ _ _ run
+  have closed := (explore_success _ _ _ _ _ _ (by intro i hi; omega) full).1
+  have get := placeholder_index _ _ _ _ _ _ full r hr
+  exact (slotAcceptsAt_iff b tlc input q out.queue closed f roots r (r+first)
+    (by omega) get).trans (rooted_product_iff b tlc input q f lim first roots slice valid ok out run r hr)
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -2797,5 +2922,11 @@ theorem slots_iff_native (base : LabeledBase) (nodes : List RawNode) (q : List V
 #print axioms fairCSR_shape
 #print axioms legal_storage_iff
 #print axioms slots_iff_native
+#print axioms project_get
+#print axioms slotAcceptance_iff
+#print axioms native_source
+#print axioms slotAcceptsAt_iff
+#print axioms successful_shape
+#print axioms rooted_slots_iff
 
 end SanguineLTL
