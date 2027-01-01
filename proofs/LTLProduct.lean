@@ -4,8 +4,9 @@ import Fair
 /-!
 Raw LTL query validation and semantic tableau completeness on arbitrary
 infinite streams. Source correspondence: core/ltl.blood (ltl_valid, ltl_eval,
-ltl_justice). The source's finite implementation and the product graph
-enumerator are separate refinement obligations.
+ltl_justice). Below, the finite product, CSR encoding and fairness rows are
+modeled directly. Native compiler semantics and machine overflow remain
+separate refinement obligations.
 
 Proof lineage (Stateright-TL pinned commit
 5b822db061c6e71be3a18e3ead3182fae04a688b, verification/lean/Proofs):
@@ -39,9 +40,7 @@ Proof lineage (Stateright-TL pinned commit
   These are unbounded unpacked trace statements, not finite BFS coverage.
   Main.lean verified_sound and violated_genuine remain downstream goals.
 
-Hosted Lean 4.36.0 checked the preceding tableau, layout and packing
-increment at PR #12 head 9f35a2c (workflow run 53077477419). Later changes
-require a fresh build and transitive axiom audit.
+The pinned checker audits each theorem below and all transitive declarations.
 -/
 
 namespace SanguineLTL
@@ -3190,6 +3189,189 @@ theorem accepting_slots_refute (b : RealInput) (tlc : Bool) (input : InputOK b)
     f lim 0 roots b.states _ _ (by omega) (toBase_targets b tlc q input) valid.2.2.2
     root idx ok out run r hr s (fun t => (edges t).via) start).mp ⟨g,edges,stored,fair⟩⟩
 
+
+def WithinCaps (lim : Limits) (p : Progress) :=
+  (if lim.trials = 0 then p.trials = 0 else p.trials ≤ lim.trials) ∧
+  (lim.edges ≠ 0 → p.edges ≤ lim.edges) ∧
+  (lim.nodes ≠ 0 → p.queue.length ≤ lim.nodes)
+
+theorem scan_caps (base : LabeledBase) (nodes : List RawNode) (v : Vertex)
+    (lim : Limits) (ts : List (Nat × Nat)) (p out : Progress)
+    (start : WithinCaps lim p) (run : scanLimited base nodes v lim ts p = .ok out) :
+    WithinCaps lim out := by
+  induction ts generalizing p with
+  | nil =>
+    rw [scanLimited] at run
+    obtain rfl := Except.ok.inj run
+    exact start
+  | cons t ts ih =>
+    rw [scanLimited] at run
+    split at run
+    · contradiction
+    · rename_i canTry
+      obtain ⟨htr,he,hn⟩ := start
+      have trial :
+          if lim.trials = 0 then bump lim.trials p.trials = 0
+          else bump lim.trials p.trials ≤ lim.trials := by
+        unfold exhausted at canTry
+        by_cases h : lim.trials = 0
+        · simpa [bump,h] using htr
+        · simp only [bump,h,ite_false]
+          omega
+      dsimp only at run
+      split at run
+      · split at run
+        · contradiction
+        · rename_i canEdge
+          split at run
+          · contradiction
+          · rename_i canNode
+            refine ih _ ?_ run
+            refine ⟨trial, ?_, ?_⟩
+            · dsimp only
+              unfold exhausted at canEdge
+              omega
+            · dsimp only
+              unfold addVertex
+              split
+              · exact hn
+              · simp only [List.length_append, List.length_cons, List.length_nil]
+                rename_i fresh
+                intro capped
+                have room : ¬ exhausted lim.nodes p.queue.length := fun h => canNode ⟨fresh,h⟩
+                unfold exhausted at room
+                omega
+      · exact ih _ ⟨trial,he,hn⟩ run
+
+theorem loop_caps (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
+    (fuel head : Nat) (p out : Progress) (start : WithinCaps lim p)
+    (run : limitedLoop base nodes lim fuel head p = some (.ok out)) :
+    WithinCaps lim out := by
+  induction fuel generalizing head p with
+  | zero =>
+    rw [limitedLoop] at run
+    split at run
+    · obtain rfl := Except.ok.inj (Option.some.inj run)
+      exact start
+    · contradiction
+  | succ fuel ih =>
+    rw [limitedLoop] at run
+    cases get : p.queue[head]? with
+    | none =>
+      rw [get] at run
+      have eq : p = out := Except.ok.inj (Option.some.inj run)
+      exact eq ▸ start
+    | some v =>
+      rw [get] at run
+      cases hs : scanLimited base nodes v lim (candidatePairs base nodes v) p with
+      | error why => simp [hs] at run
+      | ok next =>
+        simp only [hs] at run
+        exact ih _ _ (scan_caps _ _ _ _ _ _ _ start hs) run
+
+theorem product_caps (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
+    (first roots states : Nat) (out : Progress)
+    (run : limitedProduct base nodes lim first roots states = some (.ok out)) :
+    WithinCaps lim out := by
+  unfold limitedProduct at run
+  split at run
+  · simp at run
+  · rename_i bound
+    refine loop_caps _ _ _ _ _ _ _ ?_ run
+    simp [WithinCaps, placeholders] <;> omega
+
+/-! core/ltl.blood ltl_safety. The two-node branch precedes the
+budget checks. Pinned Semantics.lean truth_sem interprets reachable
+states via trace positions. We extend an actual legal CSR prefix under
+either completion policy, then interpret the state atom at that position. -/
+def AllReached (g : SanguineFair.CSR) :=
+  ∀ v, v < g.vertices → ∃ r xs, r < g.roots ∧ SanguineFair.Walk g r xs v
+
+theorem extend_real_walk (g : SanguineFair.CSR) (shape : SanguineFair.Shape g)
+    (tlc : Bool) (q : EvalQuery) (r v : Nat) (hr : r < g.vertices)
+    (xs : List Nat) (path : SanguineFair.Walk g r xs v) :
+    ∃ s e, s 0 = r ∧ s xs.length = v ∧ BaseWalk (toBase (fromCSR g) tlc q) s e := by
+  induction xs generalizing r with
+  | nil =>
+    obtain ⟨s,e,start,_,walk⟩ :=
+      no_fairness_nonvacuous (fromCSR g) tlc (fromCSR_valid g shape) q r hr
+    change r = v at path
+    exact ⟨s,e,start,start.trans path,walk⟩
+  | cons x xs ih =>
+    rw [SanguineFair.Walk] at path
+    have mem := (fromCSR_exact g shape r hr x (g.targets x)).mpr ⟨path.1,rfl⟩
+    have real := (completeRow_real tlc r _ x (g.targets x)).mpr mem
+    obtain ⟨j,hj,eq⟩ := (completed_slot_iff (fromCSR g) tlc r hr _).mpr real
+    obtain ⟨s,e,start,finish,walk⟩ := ih (g.targets x) (shape.2.2.2.2 x path.1.2.1) path.2
+    let prepend (a : Nat) (f : Nat → Nat) : Nat → Nat := fun
+      | 0 => a
+      | t+1 => f t
+    refine ⟨prepend r s,prepend j e,rfl,finish,?_⟩
+    intro t
+    cases t with
+    | zero =>
+      refine ⟨hj, ?_⟩
+      change (completedSlot (fromCSR g) tlc j).target = s 0
+      rw [eq, start]
+    | succ t => exact walk t
+
+theorem safety_scan_iff (g : SanguineFair.CSR) (shape : SanguineFair.Shape g)
+    (reach : AllReached g) (tlc : Bool) (q : EvalQuery) (a : Nat)
+    (formula : q.nodes = [.atom a, .globally 0]) :
+    (∀ i, i < g.vertices → (toBase (fromCSR g) tlc q).atom i a = true) ↔
+      ¬ violates (fromCSR g) tlc q ⟨[],[]⟩ g.roots := by
+  let base := toBase (fromCSR g) tlc q
+  constructor
+  · intro safe
+    rintro ⟨s,e,root,_,path,bad⟩
+    apply bad
+    rw [formula]
+    change ∀ t, 0 ≤ t → base.atom (s t) a = true
+    intro t ht
+    clear ht
+    apply safe
+    induction t with
+    | zero => exact Nat.lt_of_lt_of_le root shape.1
+    | succ t ih =>
+      rw [← (path t).2]
+      exact (toBase_targets (fromCSR g) tlc q (fromCSR_valid g shape)) _ ih _ (path t).1
+  · intro none i hi
+    obtain ⟨r,xs,hr,path⟩ := reach i hi
+    obtain ⟨s,e,start,finish,walk⟩ :=
+      extend_real_walk g shape tlc q r i (Nat.lt_of_lt_of_le hr shape.1) xs path
+    apply Classical.byContradiction
+    intro bad
+    apply none
+    refine ⟨s,e,by rw [start]; exact hr,by simp [fairRun],walk,?_⟩
+    rw [formula]
+    change ¬ ∀ t, 0 ≤ t → base.atom (s t) a = true
+    intro all
+    have h := all xs.length (Nat.zero_le _)
+    rw [finish] at h
+    exact bad h
+
+theorem safety_table_iff (g : SanguineFair.CSR) (shape : SanguineFair.Shape g)
+    (reach : AllReached g) (tlc : Bool) (q : EvalQuery) (a : Nat)
+    (formula : q.nodes = [.atom a, .globally 0]) (valid : ValidEval g.vertices g.edges q) :
+    (q.atoms[a]?.getD []).all id = true ↔
+      ¬ violates (fromCSR g) tlc q ⟨[],[]⟩ g.roots := by
+  have ha : a < q.atoms.length :=
+    nodeAt_spec _ _ _ 0 _ (.atom a) valid.2.2.2 (by rw [formula]; rfl)
+  have width := valid.2.1 q.atoms[a] (List.getElem_mem ha)
+  rw [← safety_scan_iff g shape reach tlc q a formula,
+    List.getElem?_eq_getElem ha, List.all_eq_true]
+  change (∀ x ∈ q.atoms[a], x = true) ↔ _
+  constructor
+  · intro all i hi
+    exact all _ (List.mem_of_getElem? (atom_label_exact (fromCSR g) tlc q valid i hi a ha))
+  · intro safe bit mem
+    obtain ⟨i,eq⟩ := List.mem_iff_getElem?.mp mem
+    have lt := (List.getElem?_eq_some_iff.mp eq).choose
+    have hi : i < g.vertices := by omega
+    have get := atom_label_exact (fromCSR g) tlc q valid i hi a ha
+    rw [eq, safe i hi] at get
+    exact Option.some.inj get
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -3359,5 +3541,11 @@ theorem accepting_slots_refute (b : RealInput) (tlc : Bool) (input : InputOK b)
 #print axioms productAccepts_iff
 #print axioms no_product_acceptance_iff
 #print axioms accepting_slots_refute
+#print axioms scan_caps
+#print axioms loop_caps
+#print axioms product_caps
+#print axioms extend_real_walk
+#print axioms safety_scan_iff
+#print axioms safety_table_iff
 
 end SanguineLTL
