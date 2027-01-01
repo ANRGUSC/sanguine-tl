@@ -9,10 +9,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ANRGUSC/stateright-tl
           ref: e6d83b64e4f4c5cafd7e2cd5a46ccf127bbbfcdf
@@ -41,7 +41,7 @@ jobs:
           "$RUNNER_TEMP/layout-test"
           rustc -O pilot/layout.rs -o "$RUNNER_TEMP/layout"
           LAYOUT="$RUNNER_TEMP/layout" python3 pilot/scale.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: raw-scale
@@ -52,10 +52,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ANRGUSC/stateright-tl
           ref: e6d83b64e4f4c5cafd7e2cd5a46ccf127bbbfcdf
@@ -110,7 +110,7 @@ jobs:
         run: |
           python3 pilot/projections.py
           python3 pilot/credit.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: projections
@@ -118,7 +118,7 @@ jobs:
             pilot-projections.json
             pilot-credit.json
           if-no-files-found: error
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ANRGUSC/stateright-frontends
           ref: 75fdab14f9895d386c04e277931cab4b44606fdd
