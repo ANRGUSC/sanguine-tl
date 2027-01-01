@@ -2154,4 +2154,97 @@ theorem partial_rows [DecidableEq S] {m : Callbacks S A} {lim : Limits}
 #print axioms pad_suffix
 #print axioms padded_rows
 #print axioms partial_rows
+
+/- Source-level replay model of graph.blood:149–177. Analogues of
+   Replay.lean:Walk.append and follow_loop_spec (Stateright-TL 5b822db).
+   Re-evaluate both slot and callback against the supplied model. No check
+   of the ghost rank or ghost edge slot is made by the replay routine. -/
+def replayOne [DecidableEq S] [DecidableEq A] (m : Callbacks S A)
+    (b : AdmissionBuffer S A) (prev cur : Nat) : Bool :=
+  match at? b.states prev, at? b.states cur, at? b.entries cur with
+  | some p, some s, some e =>
+    match at? b.edges.targets e.incoming, at? b.edges.actions e.incoming,
+      at? (m.actions p) e.slot with
+    | some dest, some act, some a =>
+      decide (dest = cur) && decide (a = act) && decide (m.step p a = some s)
+    | _, _, _ => false
+  | _, _, _ => false
+
+def replayTail [DecidableEq S] [DecidableEq A] (m : Callbacks S A)
+    (b : AdmissionBuffer S A) (prev : Nat) : List Nat → Bool
+  | [] => true
+  | cur :: rest => replayOne m b prev cur && replayTail m b cur rest
+
+def replayIds [DecidableEq S] [DecidableEq A] (m : Callbacks S A)
+    (b : AdmissionBuffer S A) : List Nat → Bool
+  | [] => false
+  | root :: rest =>
+    match at? b.states root with
+    | none => false
+    | some s => decide (s ∈ m.initial) && replayTail m b root rest
+
+theorem replayTail_snoc [DecidableEq S] [DecidableEq A] (m : Callbacks S A)
+    (b : AdmissionBuffer S A) (ids : List Nat) (prev last cur : Nat)
+    (endId : (prev::ids).getLast? = some last) :
+    replayTail m b prev (ids ++ [cur]) =
+      (replayTail m b prev ids && replayOne m b last cur) := by
+  induction ids generalizing prev with
+  | nil =>
+    have he : prev = last := by simpa using endId
+    subst prev
+    simp [replayTail]
+  | cons x xs ih =>
+    have hi : (x::xs).getLast? = some last := by simpa using endId
+    simp only [List.cons_append,replayTail,ih x hi,Bool.and_assoc]
+
+theorem replayIds_snoc [DecidableEq S] [DecidableEq A] (m : Callbacks S A)
+    (b : AdmissionBuffer S A) (ids : List Nat) (last cur : Nat)
+    (endId : ids.getLast? = some last) :
+    replayIds m b (ids ++ [cur]) = (replayIds m b ids && replayOne m b last cur) := by
+  cases ids with
+  | nil => simp at endId
+  | cons x xs =>
+    cases hs : at? b.states x with
+    | none => simp [replayIds,hs]
+    | some s => simp [replayIds,hs,replayTail_snoc m b xs x last cur endId,Bool.and_assoc]
+
+theorem replay_walk [DecidableEq S] [DecidableEq A] {m : Callbacks S A}
+    {r : Nat} {b : AdmissionBuffer S A}
+    (facts : PathFacts m r b) {path : List Nat} {i : Nat}
+    (walk : ParentWalk b.entries r path i) : replayIds m b path = true := by
+  induction walk with
+  | @root i e he hr =>
+    have hi := at_some_lt _ _ _ he
+    rw [← facts.align] at hi
+    have get : at? b.states i = some b.states[i] := by
+      rw [at_option,List.getElem?_eq_getElem hi]
+    have zero := facts.parents i e he
+    rw [ite_eq_left hr] at zero
+    have path := (facts.minimal i _ e get he).1
+    rw [zero.2] at path
+    have root : b.states[i] ∈ m.initial := by
+      cases path with
+      | root h => exact h
+    simp [replayIds,get,root,replayTail]
+  | @step i e ids he hr walk ih =>
+    have hi := at_some_lt _ _ _ he
+    rw [← facts.align] at hi
+    have get : at? b.states i = some b.states[i] := by
+      rw [at_option,List.getElem?_eq_getElem hi]
+    obtain ⟨p,a,hp,ht,ha,_,hslot,hstep⟩ := facts.linked i _ e hr get he
+    rw [replayIds_snoc m b ids e.parent i (parent_walk_last walk),ih]
+    simp [replayOne,hp,get,he,ht,ha,hslot,hstep]
+
+theorem returned_replay [DecidableEq S] [DecidableEq A] {m : Callbacks S A}
+    {lim : Limits} {b : AdmissionBuffer S A} {ok : Bool} (r : Returned m lim ok b)
+    (i : Nat) (s : S) (hs : at? b.states i = some s) :
+    ∃ path d, parentPath b.entries (rootCount m lim) (i+1) i = some path ∧
+      replayIds m b path = true ∧ path.length = d+1 ∧ Minimal m s d := by
+  obtain ⟨_,path,d,hp,hw,hl,hd⟩ := returned_shortest r i s hs
+  exact ⟨path,d,hp,replay_walk (return_facts r) hw,hl,hd⟩
+
+#print axioms replayTail_snoc
+#print axioms replayIds_snoc
+#print axioms replay_walk
+#print axioms returned_replay
 end SanguineGraphRefine
