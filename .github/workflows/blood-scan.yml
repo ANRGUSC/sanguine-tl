@@ -1,0 +1,51 @@
+name: Blood registry scan and package validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - '**/package.blood'
+      - 'package.lock'
+      - 'README.md'
+      - 'SECURITY.md'
+      - 'LICENSE'
+      - '.github/workflows/**'
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: hashgraph-online/blood-scanner@4ef884352d093a91af9dd5e30bb9eb76b12e6754 # action-v0.20.0
+        with:
+          plugin_dir: .
+          min_score: 0
+          fail_on_severity: high
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install and verify Blood 0.0.28
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o blood.tar.gz
+          echo '6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  blood.tar.gz' | sha256sum -c -
+          mkdir blood-sdk
+          tar -xzf blood.tar.gz -C blood-sdk
+          echo "$PWD/blood-sdk" >> "$GITHUB_PATH"
+      - name: Validate pinned compiler and manifests
+        run: |
+          blood pkg fetch
+          blood check --frozen
+          BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native --show-output
