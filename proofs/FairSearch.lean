@@ -3210,7 +3210,7 @@ theorem fair_cycle_exact {r : Raw} {w : Witness} (output : FairCycleOutput r w) 
     by_cases zero : r.roots = 0
     · simp only [zero,ite_true] at output
       subst w
-      refine ⟨⟨fun _ => wf,fun _ => rfl⟩,⟨fun h => by cases h,?_⟩,fun h => by cases h⟩
+      refine ⟨⟨fun _ => wf,fun _ => rfl⟩,⟨(fun h => by cases h),?_⟩,fun h => by cases h⟩
       rintro ⟨_,run,_⟩
       have root : run.vertex 0 < r.roots := run.root
       rw [zero] at root
@@ -3223,6 +3223,67 @@ theorem fair_cycle_exact {r : Raw} {w : Witness} (output : FairCycleOutput r w) 
     simp [valid] at output
     subst w
     simp [emptyCycle,bad]
+
+/-- Cells for vertices outside the admission queue remain at sentinel m. -/
+theorem write_unseen (g : CSR) (done es todo : List Nat) (parent : Nat → Nat)
+    (v : Nat) (absent : v ∉ done ++ admitTargets g done es todo) :
+    writeParents g done es todo parent v = parent v := by
+  induction es generalizing todo parent with
+  | nil => rfl
+  | cons e es ih =>
+    have diff : v ≠ g.targets e := by
+      intro h
+      exact absent ((admissions _ _ _ _ _).mpr (.inr ⟨e,by simp,h.symm⟩))
+    by_cases h : g.targets e ∈ done ++ todo
+    · simp only [writeParents,admitTargets,h,ite_true] at absent ⊢
+      exact ih _ _ absent
+    · simp only [writeParents,admitTargets,h,ite_false] at absent ⊢
+      exact (ih (todo ++ [g.targets e]) (fun u => if u = g.targets e then e else parent u) absent).trans (by simp [diff])
+
+theorem via_unseen {g : CSR} {c : Component g} {start goal : Nat}
+    {done todo : List Nat} {via : Nat → Nat} (trace : LinkQueue c start goal done todo via)
+    (v : Nat) (absent : v ∉ done ++ todo) : via v = g.edges := by
+  induction trace with
+  | seed => rfl
+  | @row done u todo via _ _ ih =>
+    rw [write_unseen _ _ _ _ _ _ absent]
+    apply ih
+    intro h
+    apply absent
+    apply (admissions _ _ _ _ _).mpr
+    exact .inl (by simpa using h)
+
+theorem via_guard {g : CSR} (shape : Shape g) {c : Component g} {start goal : Nat}
+    (bound : start < g.vertices) {done todo : List Nat} {via : Nat → Nat}
+    (trace : LinkQueue c start goal done todo via) (v : Nat) (diff : v ≠ start) :
+    via v = g.edges ↔ v ∉ done ++ todo := by
+  constructor
+  · intro sentinel mem
+    obtain ⟨es,r,t⟩ := (link_inv shape bound trace).forest.2 v mem
+    cases t with
+    | root h => exact diff h
+    | step _ _ eq _ leg _ _ =>
+      exact Nat.ne_of_lt leg.2.1 (eq.symm.trans sentinel)
+  · exact via_unseen trace v
+
+/-- Specialize the abstract link row to the keep and component tests.
+When the source belongs to the selected component, its inside list
+contains precisely those eligible slots. -/
+theorem link_tests {g : CSR} {k : Row} (r : Round g k) (id : Nat)
+    (src : Nat → Nat) (index : SourceIndex g src)
+    (u e : Nat) (reach : RootReach g u) (member : r.partition.label u = id) :
+    let c := frozenComponent r.partition id (r.rows id) src index (r.captured id)
+    e ∈ linkRow c u ↔ Legal g u e ∧ k e = true ∧
+      r.partition.label (g.targets e) = id := by
+  dsimp only
+  rw [link_row_exact]
+  change (Legal g u e ∧ e ∈ r.rows id) ↔ _
+  rw [r.captured]
+  constructor
+  · rintro ⟨leg,_,_,_,kept,_,dest⟩
+    exact ⟨leg,kept,dest⟩
+  · rintro ⟨leg,kept,dest⟩
+    exact ⟨leg,u,reach,leg,kept,member,dest⟩
 
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
@@ -3367,4 +3428,8 @@ theorem fair_cycle_exact {r : Raw} {w : Witness} (output : FairCycleOutput r w) 
 #print axioms output_exact
 #print axioms fair_cycle_total
 #print axioms fair_cycle_exact
+#print axioms write_unseen
+#print axioms via_unseen
+#print axioms via_guard
+#print axioms link_tests
 end SanguineFairSearch
