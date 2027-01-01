@@ -427,7 +427,9 @@ theorem prefix_stable (atoms steps : Valuation) (nodes : List RawNode)
   | succ d ih =>
     have neq : j ≠ k + d := by omega
     change semanticPrefix atoms steps nodes ((k + d) + 1) j = _
-    rw [semanticPrefix, ite_eq_right neq]
+    rw [semanticPrefix]
+    dsimp only
+    rw [ite_eq_right neq]
     exact ih
 
 def semantic (atoms steps : Valuation) (nodes : List RawNode) : Valuation :=
@@ -744,14 +746,14 @@ theorem layout_success_exact (nodes : List RawNode) :
     combinations nodes ≠ 0 ↔ (trackedIds nodes).length ≤ 63 := by
   unfold combinations trackedIds
   rw [boundedIds_spec _ _ (by simp)]
-  split <;> simp [*]
+  by_cases hh : (assignIds (requested nodes) []).length ≤ 63 <;> simp [hh]
 
 theorem combinations_of_success (nodes : List RawNode) (h : combinations nodes ≠ 0) :
     combinations nodes = 2 ^ (trackedIds nodes).length := by
   have ok := (layout_success_exact nodes).mp h
-  unfold combinations
-  rw [boundedIds_spec _ _ (by simp), ite_eq_left ok]
-  rfl
+  unfold trackedIds at ok
+  unfold combinations trackedIds
+  simp only [boundedIds_spec _ _ (by simp), ite_eq_left ok]
 
 theorem no_overflow_layout (nodes : List RawNode) (h : combinations nodes ≠ 0) :
     combinations nodes < 2 ^ 64 := by
@@ -760,6 +762,189 @@ theorem no_overflow_layout (nodes : List RawNode) (h : combinations nodes ≠ 0)
 
 example : combinations [.top] = 1 := by decide
 example : combinations [.top, .next 0, .next 0] = 2 := by decide
+
+/-- The bit belonging to an ID is its position in discovery order.
+Untracked positions retain the initial zero word. -/
+def bitMask (ids : List Nat) (j : Nat) : Nat :=
+  if j ∈ ids then 2 ^ ids.idxOf j else 0
+
+theorem id_at_rank (ids : List Nat) (j : Nat) (hj : j ∈ ids) :
+    ids[ids.idxOf j]? = some j :=
+  List.getElem?_eq_some_iff.mpr
+    ⟨List.idxOf_lt_length_of_mem hj, List.getElem_idxOf (List.idxOf_lt_length_of_mem hj)⟩
+
+theorem rank_injective (ids : List Nat) (i j : Nat) (hi : i ∈ ids) (hj : j ∈ ids)
+    (h : ids.idxOf i = ids.idxOf j) : i = j := by
+  have eq := id_at_rank ids i hi
+  rw [h, id_at_rank ids j hj] at eq
+  exact (Option.some.inj eq).symm
+
+theorem layout_injective_mask (ids : List Nat) (i j : Nat)
+    (hi : i ∈ ids) (hj : j ∈ ids) :
+    bitMask ids i = bitMask ids j ↔ i = j := by
+  constructor
+  · intro eq
+    have ht := congrArg (fun x : Nat => x.testBit (ids.idxOf j)) eq
+    apply rank_injective ids i j hi hj
+    simpa [bitMask, hi, hj, Nat.testBit_two_pow] using ht
+  · intro eq
+    rw [eq]
+
+theorem bitMask_lt (ids : List Nat) (j : Nat) :
+    bitMask ids j < 2 ^ ids.length := by
+  unfold bitMask
+  split
+  · rename_i hj
+    exact Nat.pow_lt_pow_right (by decide) (List.idxOf_lt_length_of_mem hj)
+  · exact Nat.pow_pos (by decide)
+
+theorem bitMask_read (ids : List Nat) (j x : Nat) (hj : j ∈ ids) :
+    (bitMask ids j &&& x) ≠ 0 ↔ x.testBit (ids.idxOf j) = true := by
+  rw [bitMask, ite_eq_left hj]
+  constructor
+  · intro h
+    obtain ⟨k, hk⟩ := Nat.exists_testBit_of_ne_zero h
+    rw [Nat.testBit_and, Nat.testBit_two_pow, Bool.and_eq_true, decide_eq_true_eq] at hk
+    exact hk.1.symm ▸ hk.2
+  · intro h hz
+    have eq := congrArg (fun n : Nat => n.testBit (ids.idxOf j)) hz
+    simp [Nat.testBit_two_pow_self, h] at eq
+
+/-- Sequential OR accumulation in the source's order, starting at acc.
+The same lemma works for current node truth and justice hits. -/
+def accumulate (ids : List Nat) (truth : Nat → Bool) : List Nat → Nat → Nat
+  | [], acc => acc
+  | j :: js, acc =>
+    accumulate ids truth js (if truth j then acc ||| bitMask ids j else acc)
+
+theorem accumulate_lt (ids js : List Nat) (truth : Nat → Bool)
+    (acc : Nat) (lt : acc < 2 ^ ids.length) :
+    accumulate ids truth js acc < 2 ^ ids.length := by
+  induction js generalizing acc with
+  | nil => exact lt
+  | cons j js ih =>
+    rw [accumulate]
+    apply ih
+    split
+    · exact Nat.or_lt_two_pow lt (bitMask_lt ids j)
+    · exact lt
+
+theorem mask_bit_at (ids : List Nat) (i j : Nat) (hi : i ∈ ids) :
+    (bitMask ids j).testBit (ids.idxOf i) = true ↔ j = i := by
+  by_cases hj : j ∈ ids
+  · rw [bitMask, ite_eq_left hj, Nat.testBit_two_pow, decide_eq_true_eq]
+    exact ⟨rank_injective ids j i hj hi, fun eq => congrArg (fun k => ids.idxOf k) eq⟩
+  · have ne : j ≠ i := fun eq => hj (eq.symm ▸ hi)
+    simp [bitMask, hj, ne]
+
+theorem accumulate_bit (ids js : List Nat) (truth : Nat → Bool)
+    (i acc : Nat) (hi : i ∈ ids) :
+    (accumulate ids truth js acc).testBit (ids.idxOf i) = true ↔
+      acc.testBit (ids.idxOf i) = true ∨ (i ∈ js ∧ truth i = true) := by
+  induction js generalizing acc with
+  | nil => simp [accumulate]
+  | cons j js ih =>
+    rw [accumulate, ih]
+    by_cases same : j = i
+    · subst j
+      cases h : truth i <;> simp [h, mask_bit_at ids i i hi]
+    · have other : i ≠ j := Ne.symm same
+      cases h : truth j <;> simp [h, other, mask_bit_at ids i j hi, same]
+
+def pack (ids : List Nat) (truth : Nat → Bool) := accumulate ids truth ids 0
+
+theorem pack_lt (ids : List Nat) (truth : Nat → Bool) :
+    pack ids truth < 2 ^ ids.length :=
+  accumulate_lt ids ids truth 0 (Nat.pow_pos (by decide))
+
+theorem pack_roundtrip (ids : List Nat) (truth : Nat → Bool) (i : Nat)
+    (hi : i ∈ ids) :
+    (pack ids truth).testBit (ids.idxOf i) = truth i := by
+  have h := accumulate_bit ids ids truth i 0 hi
+  unfold pack
+  cases h₁ : (accumulate ids truth ids 0).testBit (ids.idxOf i) <;>
+    cases h₂ : truth i <;> simp_all
+
+theorem bounded_word_ext (ids : List Nat) (nd : ids.Nodup) (x y : Nat)
+    (hx : x < 2 ^ ids.length) (hy : y < 2 ^ ids.length)
+    (h : ∀ i ∈ ids, x.testBit (ids.idxOf i) = y.testBit (ids.idxOf i)) : x = y := by
+  apply Nat.eq_of_testBit_eq
+  intro k
+  by_cases hk : k < ids.length
+  · have mem : ids[k] ∈ ids := List.getElem_mem hk
+    have eq := nd.eq_of_getElem_eq (List.idxOf_lt_length_of_mem mem) hk
+      (List.getElem_idxOf (List.idxOf_lt_length_of_mem mem))
+    have t := h ids[k] mem
+    rw [eq] at t
+    exact t
+  · have le : 2 ^ ids.length ≤ 2 ^ k := Nat.pow_le_pow_right (by decide) (by omega)
+    rw [Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hx le),
+      Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hy le)]
+
+theorem guess_roundtrip (ids : List Nat) (nd : ids.Nodup) (x : Nat)
+    (hx : x < 2 ^ ids.length) :
+    pack ids (fun i => x.testBit (ids.idxOf i)) = x := by
+  apply bounded_word_ext ids nd _ x (pack_lt _ _) hx
+  exact fun i hi => pack_roundtrip ids _ i hi
+
+/-- Every truth assignment has exactly one represented guess in the
+literal loop range, including width zero. -/
+theorem guess_enumeration (nodes : List RawNode) (truth : Nat → Bool)
+    (ok : combinations nodes ≠ 0) :
+    ∃ x ∈ List.range (combinations nodes),
+      (∀ i, Tracked nodes i → (bitMask (trackedIds nodes) i &&& x) ≠ 0 ↔ truth i = true) ∧
+      ∀ y ∈ List.range (combinations nodes),
+        (∀ i, Tracked nodes i → y.testBit ((trackedIds nodes).idxOf i) = truth i) → y = x := by
+  rw [combinations_of_success nodes ok]
+  refine ⟨pack (trackedIds nodes) truth, List.mem_range.mpr (pack_lt _ _), ?_, ?_⟩
+  · intro i hi
+    have mem := (trackedIds_spec nodes i).mpr hi
+    rw [bitMask_read _ _ _ mem, pack_roundtrip _ _ _ mem]
+  · intro y hy h
+    apply bounded_word_ext _ (trackedIds_unique nodes) y _ (List.mem_range.mp hy) (pack_lt _ _)
+    intro i hi
+    rw [pack_roundtrip _ _ _ hi]
+    exact h i ((trackedIds_spec nodes i).mp hi)
+
+/-- Only recursive operators contribute a recurring obligation. For
+validated X nodes, a strictly earlier child cannot trigger self-justice. -/
+def recursiveNode : RawNode → Bool
+  | .eventually _ | .globally _ | .u _ _ | .r _ _ | .w _ _ => true
+  | _ => false
+
+theorem justice_test (na ne i : Nat) (node : RawNode) (well : NodeSpec na ne i node) :
+    needId i node = some i ↔ recursiveNode node = true := by
+  cases node <;> simp [needId, recursiveNode]
+  exact Nat.ne_of_lt well
+
+def justiceIds (nodes : List RawNode) : List Nat :=
+  (List.range nodes.length).filter fun i =>
+    match nodes[i]? with
+    | some node => decide (needId i node = some i)
+    | none => false
+
+theorem justiceIds_spec (nodes : List RawNode) (na ne : Nat)
+    (well : NodesSpec na ne 0 nodes) (i : Nat) (node : RawNode)
+    (idx : nodes[i]? = some node) :
+    i ∈ justiceIds nodes ↔ recursiveNode node = true := by
+  have hi := (List.getElem?_eq_some_iff.mp idx).choose
+  have ok : NodeSpec na ne i node := by
+    simpa using nodeAt_spec na ne 0 i nodes node well idx
+  simp [justiceIds, hi, idx, justice_test na ne i node ok]
+
+def hitAt (vals : Valuation) (i : Nat) (node : RawNode) (t : Nat) : Prop :=
+  match node with
+  | .eventually a => ¬ vals i t ∨ vals a t
+  | .u _ b => ¬ vals i t ∨ vals b t
+  | .globally a => vals i t ∨ ¬ vals a t
+  | .r _ b => vals i t ∨ ¬ vals b t
+  | .w a _ => vals i t ∨ ¬ vals a t
+  | _ => False
+
+theorem hitAt_justice (vals : Valuation) (i : Nat) (node : RawNode) :
+    JusticeAt vals node (vals i) ↔
+      (recursiveNode node = true → InfOften (hitAt vals i node)) := by
+  cases node <;> simp [recursiveNode, JusticeAt, hitAt, MuJustice, NuJustice]
 
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
@@ -804,5 +989,21 @@ example : combinations [.top, .next 0, .next 0] = 2 := by decide
 #print axioms layout_success_exact
 #print axioms combinations_of_success
 #print axioms no_overflow_layout
+#print axioms id_at_rank
+#print axioms rank_injective
+#print axioms layout_injective_mask
+#print axioms bitMask_lt
+#print axioms bitMask_read
+#print axioms accumulate_lt
+#print axioms mask_bit_at
+#print axioms accumulate_bit
+#print axioms pack_lt
+#print axioms pack_roundtrip
+#print axioms bounded_word_ext
+#print axioms guess_roundtrip
+#print axioms guess_enumeration
+#print axioms justice_test
+#print axioms justiceIds_spec
+#print axioms hitAt_justice
 
 end SanguineLTL
