@@ -1,5 +1,9 @@
 # Sanguine-TL
 
+[![HOL Blood scan](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fblood%2Fawesome-sanguine-tl)](https://hol.org/registry/blood-lang/awesome-sanguine-tl/trust?utm_source=hol_marketplace&utm_medium=blood_badge&utm_campaign=blood&utm_content=awesome-sanguine-tl&utm_term=awesome_blood)
+
+[Blood Registry listing](https://hol.org/registry/blood-lang/awesome-sanguine-tl)
+
 Sanguine-TL is a research project at USC ANRG on temporal model checking for [Blood](https://github.com/anomalyco/blood). It supports exact exploration, safety, reachability, nested CTL and fair linear temporal logic (LTL).
 
 The project builds on experience with [Stateright-TL](https://github.com/ANRGUSC/stateright-tl) and the [Stateright Frontends Blood client](https://github.com/ANRGUSC/stateright-frontends/tree/main/blood). The native prototype has no implementation-level proof.
