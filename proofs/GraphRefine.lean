@@ -1357,4 +1357,119 @@ theorem bfs_parent_shortest [DecidableEq S] {m : Callbacks S A} {lim : Limits}
 #print axioms bfs_queue
 #print axioms bfs_parents
 #print axioms bfs_parent_shortest
+
+/-- Replay.lean:Walk.facts at Stateright-TL 5b822db tracks actual edge
+endpoints. Blood additionally stores an original callback slot per child,
+which need not equal the edge's offset because failed steps are skipped. -/
+def Linked (m : Callbacks S A) (roots : Nat) (b : AdmissionBuffer S A) : Prop :=
+  ∀ i s e, roots ≤ i → at? b.states i = some s → at? b.entries i = some e →
+    ∃ p a, at? b.states e.parent = some p ∧
+      at? b.edges.targets e.incoming = some i ∧
+      at? b.edges.actions e.incoming = some a ∧
+      at? b.edges.slots e.incoming = some e.slot ∧
+      at? (m.actions p) e.slot = some a ∧ m.step p a = some s
+
+theorem at_append_some {xs : List S} {i : Nat} {s : S}
+    (ys : List S) (h : at? xs i = some s) : at? (xs ++ ys) i = some s := by
+  rw [at_append_left _ _ _ (at_some_lt _ _ _ h),h]
+
+theorem linked_old {m : Callbacks S A} {roots : Nat} {b : AdmissionBuffer S A}
+    (h : Linked m roots b) (k : Nat) (a : A) (j : Nat) :
+    Linked m roots (addOld b k a j) := by
+  intro i s e hr hs he
+  obtain ⟨p,x,hp,ht,ha,hj,hx,step⟩ := h i s e hr hs he
+  exact ⟨p,x,hp,at_append_some [k] ht,at_append_some [a] ha,
+    at_append_some [j] hj,hx,step⟩
+
+theorem linked_fresh {m : Callbacks S A} {roots : Nat} {b : AdmissionBuffer S A}
+    {last head j : Nat} {p t : S} {a : A}
+    (h : Linked m roots b) (level : Nat)
+    (ok : BufferOK b.edges last) (align : b.states.length = b.entries.length)
+    (hp : at? b.states head = some p)
+    (ha : at? (m.actions p) j = some a) (ht : m.step p a = some t) :
+    Linked m roots (addFresh b head level t a j) := by
+  intro i s e hr hs he
+  by_cases old : i < b.states.length
+  · change at? (b.states ++ [t]) i = some s at hs
+    change at? (b.entries ++ [_]) i = some e at he
+    rw [at_append_left _ _ _ old] at hs
+    rw [at_append_left _ _ _ (by omega)] at he
+    obtain ⟨q,x,hq,hi,hx,hj,hslot,hstep⟩ := h i s e hr hs he
+    exact ⟨q,x,at_append_some [t] hq,at_append_some [b.states.length] hi,
+      at_append_some [a] hx,at_append_some [j] hj,hslot,hstep⟩
+  · have hb := at_some_lt _ _ _ hs
+    simp only [addFresh,List.length_append,List.length_cons,List.length_nil] at hb
+    have eq : i = b.states.length := by omega
+    subst i
+    obtain ⟨st,en⟩ := fresh_parent_metadata b head level t a j align
+    rw [st] at hs
+    rw [en] at he
+    cases hs
+    cases he
+    obtain ⟨hit,act,slot⟩ := emit_at_new b.edges last b.states.length a j ok
+    exact ⟨p,a,at_append_some [t] hp,hit,act,slot,ha,ht⟩
+
+def SlotsAt (all : List A) (j : Nat) (rest : List A) : Prop :=
+  ∀ i a, at? rest i = some a → at? all (j+i) = some a
+
+theorem scanSlots_linked [DecidableEq S] (m : Callbacks S A) (lim : Limits)
+    (s : S) (head level last roots : Nat) (acts : List A) :
+    ∀ j (b : AdmissionBuffer S A), SlotsAt (m.actions s) j acts →
+      at? b.states head = some s → BufferOK b.edges last →
+      b.states.length = b.entries.length → Linked m roots b →
+      Linked m roots (scanSlots m.step lim s head level j acts b).2 := by
+  induction acts with
+  | nil => intro j b _ _ _ _ h; exact h
+  | cons a rest ih =>
+    intro j b slots hs ok ha h
+    have slot : at? (m.actions s) j = some a := slots 0 a rfl
+    have tail : SlotsAt (m.actions s) (j+1) rest := by
+      intro i x hx
+      rw [show j+1+i = j+(i+1) by omega]
+      exact slots (i+1) x hx
+    cases hd : classify lim b.states b.edges.targets.length level (m.step s a) with
+    | skip => simpa [scanSlots,hd] using ih (j+1) b tail hs ok ha h
+    | cutEdge => simpa [scanSlots,hd] using h
+    | cutNew => simpa [scanSlots,hd] using h
+    | old i =>
+      have g := ih (j+1) (addOld b i a j) tail hs (emit_ok _ _ i a j ok) ha
+        (linked_old h i a j)
+      simpa [scanSlots,hd] using g
+    | fresh t =>
+      have ht := (fresh_observation _ _ _ _ _ _ hd).1
+      have hl := linked_fresh h level ok ha hs slot ht
+      obtain ⟨ho,hb⟩ := fresh_buffer_ok b last head level t a j ha ok
+      have g := ih (j+1) (addFresh b head level t a j) tail (at_append_some [t] hs)
+        ho hb hl
+      simpa [scanSlots,hd] using g
+
+theorem bfs_linked [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {head boundary level : Nat} {b : AdmissionBuffer S A}
+    (run : BfsPrefix m lim head boundary level b) :
+    BufferOK b.edges b.edges.targets.length ∧ Linked m (rootCount m lim) b := by
+  induction run with
+  | @start xs _ hs =>
+    refine ⟨newBuffer_ok,?_⟩
+    intro i s e hr hx _
+    have hi := at_some_lt _ _ _ hx
+    simp only [rootCount,hs] at hr
+    change i < xs.length at hi
+    omega
+  | @row head boundary level b s c prev hs hr ih =>
+    have ha := (bfs_queue prev).align
+    have slots : SlotsAt (m.actions s) 0 (m.actions s) := by
+      intro i a h
+      simpa using h
+    have hl := scanSlots_linked m lim s head (rowLevel head boundary level)
+      _ _ (m.actions s) 0 b slots hs ih.1 ha ih.2
+    have ho := scanSlots_close_ok m.step lim s head (rowLevel head boundary level)
+      _ 0 (m.actions s) b ih.1 ha
+    rw [hr] at hl ho
+    exact ⟨ho.1,hl⟩
+
+#print axioms at_append_some
+#print axioms linked_old
+#print axioms linked_fresh
+#print axioms scanSlots_linked
+#print axioms bfs_linked
 end SanguineGraphRefine
