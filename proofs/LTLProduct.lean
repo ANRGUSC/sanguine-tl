@@ -5,6 +5,42 @@ Raw LTL query validation and semantic tableau completeness on arbitrary
 infinite streams. Source correspondence: core/ltl.blood (ltl_valid, ltl_eval,
 ltl_justice). The source's finite implementation and the product graph
 enumerator are separate refinement obligations.
+
+Proof lineage (Stateright-TL pinned commit
+5b822db061c6e71be3a18e3ead3182fae04a688b, verification/lean/Proofs):
+* Valid.lean valid_node_spec, valid_nodes_loop_spec, valid_atoms_loop_spec,
+  valid_formula_spec: checkNode_correct, checkNodes_correct, nodeAt_spec,
+  checkRows_correct, checkEval_correct, checkFair_correct. The Rust proof has
+  one edge-labelled atom table and explicit selected root; Blood has state
+  atoms, step labels, separate fairness rows, and a nonempty last-root table.
+  The formal model validates every node including unused nodes.
+* Letters.lean EdgeAt, OnEdge, read_node_spec, read_letter_loop_spec:
+  synthetic_not_taken and edgeTaken/enabled are the split-label interface;
+  the sentinel synthetic edge has no real index. Accept.lean Meets and
+  Avoids inform WeakRow: enabledness refers to the original base. The
+  filtered-enabled implication is only one direction (no reverse).
+* Accept.lean until_unfold, release_unfold, sem_local, unmet_ends;
+  Tableau.lean LocalAt, Unmet: releaseLocal/Justice, weakUntilLocal/Justice,
+  eventuallyLocal/Justice, globallyLocal/Justice and row_sound/complete/iff.
+  R is dual of U; W is dual of a distinct U; F/G are explicit. The pending
+  obligations become recurring justice with Blood's operator-specific polarity.
+  Soundness reuses Temporal.lean's checked arbitrary-stream fixed-point lemmas.
+* Semantics.lean SemAt, Sem, truth, truth_sem, denotes_iff:
+  MeaningAt, Denotes, meaning_congr, prefix_stable, prior_semantic,
+  semantic_denotes, tableau_iff_denotes, tableau_sound/complete.
+  Instead of well-founded recursive truth with a dangling-child fallback,
+  use a prefix fold and prove stability; validity makes the fallback irrelevant
+  at each real node. Denotations use all thirteen Blood node constructors.
+* Tableau.lean Moment, LocalAt, Product.lean Stands, Covered, Closed;
+  Accept.lean Follows, exists_follows: linked_local, productRows_tableau,
+  semantic_productRows, counterexample_rows_iff. Rust uses ternary branch
+  requirements; Blood projects only tracked bits from full valuations.
+  These are unbounded unpacked trace statements, not finite BFS coverage.
+  Main.lean verified_sound and violated_genuine remain downstream goals.
+
+No local Lean toolchain available during this checkpoint. All declarations
+in this file are draft candidates pending exact-head dependency-aware
+Lean compilation and transitive axiom audit; no kernel-check claim is made.
 -/
 
 namespace SanguineLTL
@@ -460,5 +496,122 @@ theorem tableau_complete (atoms steps : Valuation) (nodes : List RawNode)
     Tableau atoms steps nodes (semantic atoms steps nodes) :=
   (tableau_iff_denotes atoms steps nodes _).mpr
     (semantic_denotes atoms steps nodes na ne well)
+
+
+/-! Product-trace contract before bit packing. Each product edge supplies
+current formula truth and a successor guess; only the tracked coordinates
+have to match the next edge. This section does not assert enumeration of
+these runs by ltl_product. -/
+
+def Needed (i : Nat) (node : RawNode) (j : Nat) : Prop :=
+  match node with
+  | .next a => j = a
+  | .eventually _ | .globally _ | .u _ _ | .r _ _ | .w _ _ => j = i
+  | _ => False
+
+def Tracked (nodes : List RawNode) (j : Nat) : Prop :=
+  ∃ i node, nodes[i]? = some node ∧ Needed i node j
+
+def EdgeAt (atoms steps vals guesses : Valuation) (i : Nat)
+    (node : RawNode) (t : Nat) : Prop :=
+  vals i t ↔
+    match node with
+    | .next a => guesses a t
+    | .eventually a => vals a t ∨ guesses i t
+    | .globally a => vals a t ∧ guesses i t
+    | .u a b | .w a b => vals b t ∨ (vals a t ∧ guesses i t)
+    | .r a b => vals b t ∧ (vals a t ∨ guesses i t)
+    | .top => True
+    | .bottom => False
+    | .atom r => atoms r t
+    | .step r => steps r t
+    | .neg a => ¬ vals a t
+    | .conj a b => vals a t ∧ vals b t
+    | .disj a b => vals a t ∨ vals b t
+
+def Linked (nodes : List RawNode) (vals guesses : Valuation) : Prop :=
+  ∀ j, Tracked nodes j → ∀ t, guesses j t ↔ vals j (t + 1)
+
+theorem linked_local (atoms steps vals guesses : Valuation)
+    (nodes : List RawNode) (i : Nat) (node : RawNode)
+    (idx : nodes[i]? = some node) (linked : Linked nodes vals guesses) :
+    (∀ t, EdgeAt atoms steps vals guesses i node t) ↔
+      LocalAt atoms steps vals node (vals i) := by
+  have linkSelf (need : Needed i node i) (t : Nat) :
+      guesses i t ↔ vals i (t + 1) := linked i ⟨i, node, idx, need⟩ t
+  cases node with
+  | top => rfl
+  | bottom => rfl
+  | atom _ => rfl
+  | step _ => rfl
+  | neg _ => rfl
+  | conj _ _ => rfl
+  | disj _ _ => rfl
+  | next a =>
+    have ha (t : Nat) : guesses a t ↔ vals a (t + 1) :=
+      linked a ⟨i, .next a, idx, rfl⟩ t
+    simp only [EdgeAt, LocalAt, ha]
+  | eventually a =>
+    have hi := linkSelf (by rfl)
+    simp only [EdgeAt, LocalAt, hi]
+  | globally a =>
+    have hi := linkSelf (by rfl)
+    simp only [EdgeAt, LocalAt, hi]
+  | u a b =>
+    have hi := linkSelf (by rfl)
+    simp only [EdgeAt, LocalAt, MuLocal, hi]
+  | r a b =>
+    have hi := linkSelf (by rfl)
+    simp only [EdgeAt, LocalAt, NuLocal, hi]
+  | w a b =>
+    have hi := linkSelf (by rfl)
+    simp only [EdgeAt, LocalAt, MuLocal, hi]
+
+def ProductRows (atoms steps : Valuation) (nodes : List RawNode)
+    (vals guesses : Valuation) : Prop :=
+  Linked nodes vals guesses ∧
+  ∀ i node, nodes[i]? = some node →
+    (∀ t, EdgeAt atoms steps vals guesses i node t) ∧
+      JusticeAt vals node (vals i)
+
+theorem productRows_tableau (atoms steps : Valuation) (nodes : List RawNode)
+    (vals guesses : Valuation) (hp : ProductRows atoms steps nodes vals guesses) :
+    Tableau atoms steps nodes vals := by
+  intro i node idx
+  have h := hp.2 i node idx
+  exact ⟨(linked_local atoms steps vals guesses nodes i node idx hp.1).mp h.1, h.2⟩
+
+/-- An arbitrary semantic run supplies all successor guesses, no search
+completeness or finiteness assumption is used here. -/
+theorem semantic_productRows (atoms steps : Valuation) (nodes : List RawNode)
+    (na ne : Nat) (well : NodesSpec na ne 0 nodes) :
+    ProductRows atoms steps nodes (semantic atoms steps nodes)
+      (fun j t => semantic atoms steps nodes j (t + 1)) := by
+  have ht := tableau_complete atoms steps nodes na ne well
+  have link : Linked nodes (semantic atoms steps nodes)
+      (fun j t => semantic atoms steps nodes j (t + 1)) :=
+    fun _ _ _ => Iff.rfl
+  refine ⟨link, ?_⟩
+  intro i node idx
+  have h := ht i node idx
+  exact ⟨(linked_local atoms steps _ _ nodes i node idx link).mpr h.1, h.2⟩
+
+/-- Accepting projected traces with a false root are exactly semantic
+counterexample traces. This is at the unpacked row level, before proving
+that the finite graph construction realizes every such trace. -/
+theorem counterexample_rows_iff (atoms steps : Valuation) (nodes : List RawNode)
+    (na ne root : Nat) (node : RawNode) (well : NodesSpec na ne 0 nodes)
+    (idx : nodes[root]? = some node) :
+    (∃ vals guesses, ProductRows atoms steps nodes vals guesses ∧ ¬ vals root 0) ↔
+      ¬ semantic atoms steps nodes root 0 := by
+  constructor
+  · rintro ⟨vals, guesses, hp, hfalse⟩
+    have eq := tableau_sound atoms steps nodes na ne well vals
+      (productRows_tableau atoms steps nodes vals guesses hp) root node idx
+    rw [eq] at hfalse
+    exact hfalse
+  · intro hf
+    exact ⟨semantic atoms steps nodes, fun j t => semantic atoms steps nodes j (t + 1),
+      semantic_productRows atoms steps nodes na ne well, hf⟩
 
 end SanguineLTL
