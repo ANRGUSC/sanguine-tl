@@ -1101,4 +1101,156 @@ theorem bfs_exact_reachability [DecidableEq S] {m : Callbacks S A} {lim : Limits
 #print axioms at_member
 #print axioms bfs_prefix_facts
 #print axioms bfs_exact_reachability
+
+/-- All paths up to the current level have endpoints strictly before the
+layer boundary. This is the missing lower bound for newly admitted targets:
+a shorter competing path would already have triggered the old-state branch. -/
+def Filled (m : Callbacks S A) (xs : List S) (bound level : Nat) : Prop :=
+  ∀ s n, Distance m s n → n ≤ level → ∃ i, i < bound ∧ at? xs i = some s
+
+theorem filled_next {m : Callbacks S A} {xs : List S} {head level : Nat}
+    (p : PrefixFacts m head xs) (f : Filled m xs head level) :
+    Filled m xs xs.length (level+1) := by
+  intro t n path hn
+  have hm : t ∈ xs := by
+    cases path with
+    | root h => exact p.roots _ h
+    | @next s t d prev edge =>
+      obtain ⟨i,hi,hs⟩ := f s d prev (by omega)
+      exact p.processed i hi s hs t edge
+  obtain ⟨i,hi,he⟩ := List.mem_iff_getElem.mp hm
+  exact ⟨i,hi,by rw [at_option,List.getElem?_eq_getElem hi,he]⟩
+
+def Minimal (m : Callbacks S A) (s : S) (d : Nat) : Prop :=
+  Distance m s d ∧ ∀ n, Distance m s n → d ≤ n
+
+structure QueueFacts (m : Callbacks S A) (head boundary level : Nat)
+    (xs : List S) (es : List ParentEntry) : Prop where
+  align : xs.length = es.length
+  lower : head ≤ boundary
+  upper : boundary ≤ xs.length
+  filled : Filled m xs boundary level
+  rank : ∀ i, head ≤ i → ∀ e, at? es i = some e →
+    e.rank = if i < boundary then level else level+1
+  minimal : ∀ i s e, at? xs i = some s → at? es i = some e → Minimal m s e.rank
+  unique : xs.Nodup
+
+theorem queue_prepare {m : Callbacks S A} {xs : List S} {es : List ParentEntry}
+    {head boundary level : Nat} (p : PrefixFacts m head xs)
+    (q : QueueFacts m head boundary level xs es) (live : head < xs.length) :
+    QueueFacts m head (rowEnd head boundary xs.length)
+      (rowLevel head boundary level) xs es ∧ head < rowEnd head boundary xs.length := by
+  by_cases h : head = boundary
+  · subst boundary
+    simp only [rowEnd,rowLevel,ite_true]
+    refine ⟨⟨q.align,p.bound,Nat.le_refl _,filled_next p q.filled,?_,q.minimal,q.unique⟩,live⟩
+    intro i hi e he
+    have hi' := at_some_lt _ _ _ he
+    have ha := q.align
+    have hr := q.rank i hi e he
+    simpa [show ¬ i < head by omega,show i < xs.length by omega] using hr
+  · have := q.lower
+    simp only [rowEnd,rowLevel,if_neg h]
+    exact ⟨q,by omega⟩
+
+theorem queue_fresh {m : Callbacks S A} {head boundary level : Nat}
+    {b : AdmissionBuffer S A} {s t : S} {a : A} {j : Nat}
+    (q : QueueFacts m head boundary level b.states b.entries)
+    (hs : Distance m s level) (edge : Transition m s t) (fresh : t ∉ b.states) :
+    QueueFacts m head boundary level (addFresh b head level t a j).states
+      (addFresh b head level t a j).entries := by
+  let ent : ParentEntry := ⟨head,b.edges.targets.length,j,level+1⟩
+  change QueueFacts m head boundary level (b.states ++ [t]) (b.entries ++ [ent])
+  have ha := q.align
+  have hb := q.upper
+  refine ⟨by simp [ha],q.lower,by simp; omega,?_,?_,?_,?_⟩
+  · intro x n path hn
+    obtain ⟨i,hi,hx⟩ := q.filled x n path hn
+    exact ⟨i,hi,by rw [at_append_left _ _ i (by omega),hx]⟩
+  · intro i hi e he
+    have hlt := at_some_lt _ _ _ he
+    simp only [List.length_append,List.length_cons,List.length_nil] at hlt
+    by_cases old : i < b.entries.length
+    · rw [at_append_left _ _ _ old] at he
+      exact q.rank i hi e he
+    · have eq : i = b.entries.length := by omega
+      subst i
+      rw [at_append_new] at he
+      cases he
+      simp [ent,show ¬ b.entries.length < boundary by omega]
+  · intro i x e hx he
+    have hlt := at_some_lt _ _ _ he
+    simp only [List.length_append,List.length_cons,List.length_nil] at hlt
+    by_cases old : i < b.entries.length
+    · rw [at_append_left _ _ _ old] at he
+      rw [at_append_left _ _ _ (by omega)] at hx
+      exact q.minimal i x e hx he
+    · have eq : i = b.entries.length := by omega
+      subst i
+      rw [at_append_new] at he
+      rw [← ha,at_append_new] at hx
+      cases he
+      cases hx
+      refine ⟨.next hs edge,?_⟩
+      intro n path
+      change level+1 ≤ n
+      by_cases short : n ≤ level
+      · obtain ⟨i,_,hget⟩ := q.filled t n path short
+        exact False.elim (fresh (at_member hget))
+      · omega
+  · simp [List.nodup_append,q.unique]
+    intro x hx eq
+    subst x
+    exact fresh hx
+
+/-- Fresh classification recovers the actual step value and failed lookup
+without assuming anything about the contents of a finished row. -/
+theorem fresh_observation [DecidableEq S] (lim : Limits) (xs : List S)
+    (count level : Nat) (o : Option S) (t : S)
+    (h : classify lim xs count level o = .fresh t) : o = some t ∧ t ∉ xs := by
+  cases o with
+  | none => simp [classify] at h
+  | some x =>
+    cases he : full lim.edges count with
+    | true => simp [classify,he] at h
+    | false =>
+      cases hf : findId x xs with
+      | some i => simp [classify,he,hf] at h
+      | none =>
+        cases hc : (full lim.depth level || full lim.states xs.length) with
+        | true => simp [classify,he,hf,hc] at h
+        | false =>
+          have eq : x = t := by simpa [classify,he,hf,hc] using h
+          subst t
+          exact ⟨rfl,(findId_none x xs).mp hf⟩
+
+theorem scanSlots_queue [DecidableEq S] (m : Callbacks S A) (lim : Limits)
+    (s : S) (head boundary level : Nat) (hs : Distance m s level) (acts : List A) :
+    ∀ j (b : AdmissionBuffer S A), (∀ a ∈ acts, a ∈ m.actions s) →
+      QueueFacts m head boundary level b.states b.entries →
+      QueueFacts m head boundary level
+        (scanSlots m.step lim s head level j acts b).2.states
+        (scanSlots m.step lim s head level j acts b).2.entries := by
+  induction acts with
+  | nil => intro j b _ q; exact q
+  | cons a rest ih =>
+    intro j b sub q
+    have hsub : ∀ a ∈ rest, a ∈ m.actions s :=
+      fun _ hm => sub _ (List.mem_cons_of_mem _ hm)
+    cases hd : classify lim b.states b.edges.targets.length level (m.step s a) with
+    | skip => simpa [scanSlots,hd] using ih (j+1) b hsub q
+    | cutEdge => simpa [scanSlots,hd] using q
+    | cutNew => simpa [scanSlots,hd] using q
+    | old i => simpa [scanSlots,hd] using ih (j+1) (addOld b i a j) hsub q
+    | fresh t =>
+      obtain ⟨ht,hf⟩ := fresh_observation _ _ _ _ _ _ hd
+      have edge : Transition m s t := ⟨a,sub a List.mem_cons_self,ht⟩
+      have q' := queue_fresh (b:=b) (a:=a) (j:=j) q hs edge hf
+      simpa [scanSlots,hd] using ih (j+1) (addFresh b head level t a j) hsub q'
+
+#print axioms filled_next
+#print axioms queue_prepare
+#print axioms queue_fresh
+#print axioms fresh_observation
+#print axioms scanSlots_queue
 end SanguineGraphRefine
