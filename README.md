@@ -132,3 +132,7 @@ step predicates, invariants and forbidden events. The frontend wire worker
 uses this planner. Fair LTL always goes through the full temporal checker.
 The compact path declines fairness. See [experimental notes](pilot/PAPER.md)
 for workloads, validation, raw data and limits of the comparison.
+
+### Research extensions
+
+See [checking source transitions](pilot/SOURCE.md), [proof scope](proofs/README.md) and [matched graph storage experiments](pilot/RESEARCH.md).

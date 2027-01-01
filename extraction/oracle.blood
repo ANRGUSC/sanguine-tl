@@ -1,0 +1,21 @@
+namespace extraction
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let input = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut input)? > 0 {}
+        let fields = input.to_str()?.split(" ")
+        let start = 0u64
+        while start + 4 <= fields.len() {
+            let s: Vec<u64> = []
+            for i in 0u64..3u64 { s.push(std.num.parse_u64(fields[start+i])?) }
+            let event = std.num.parse_u64(fields[start+3])?
+            let dst = step(s, event)
+            let a = dst[0]
+            let b = dst[1]
+            let c = dst[2]
+            std.sys.Stdio.write_out("$a $b $c\n")?
+            start = start + 4
+        }
+    }
+}
