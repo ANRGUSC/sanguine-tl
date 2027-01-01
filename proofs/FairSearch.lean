@@ -1567,6 +1567,578 @@ theorem search_exact (g : CSR) (shape : Shape g) (src : Nat → Nat)
   iterate_correct g shape src index rounds required pairs _ _ (by rw [count_true]; omega)
     (fun _ _ _ _ => rfl)
 
+/- No direct counterpart of the linked transpose buffers in the pinned
+SRTL Components.lean search. Gr.source_unique transfers to unique_src;
+here every edge also has a previous incoming edge or the sentinel m. -/
+structure Rev where
+  src : Nat → Nat
+  first : Nat → Nat
+  prev : Nat → Nat
+
+def emptyRev (g : CSR) : Rev :=
+  ⟨fun _ => 0,fun _ => g.edges,fun _ => g.edges⟩
+
+def insertRev (g : CSR) (r : Rev) (u e : Nat) : Rev :=
+  ⟨fun i => if i = e then u else r.src i,
+   fun v => if v = g.targets e then e else r.first v,
+   fun i => if i = e then r.first (g.targets e) else r.prev i⟩
+
+/-- Newest edge first in the log. Reversing the sequence of row scans
+makes this operation exactly the source's three writes per edge. -/
+def buildRev (g : CSR) : List (Nat × Nat) → Rev
+  | [] => emptyRev g
+  | (u,e)::rest => insertRev g (buildRev g rest) u e
+
+def incoming (g : CSR) (v : Nat) : List (Nat × Nat) → List Nat
+  | [] => []
+  | (_,e)::rest =>
+    if v = g.targets e then e :: incoming g v rest else incoming g v rest
+
+inductive Chain (g : CSR) (prev : Nat → Nat) : Nat → List Nat → Prop where
+  | stop : Chain g prev g.edges []
+  | next {e es} : e < g.edges → Chain g prev (prev e) es → Chain g prev e (e::es)
+
+theorem chain_fresh {g : CSR} {r : Rev} {x : Nat} {es : List Nat} (u e : Nat)
+    (old : Chain g r.prev x es) (fresh : e ∉ es) :
+    Chain g (insertRev g r u e).prev x es := by
+  induction old with
+  | stop => exact .stop
+  | @next f fs lt _ ih =>
+    have ne : f ≠ e := fun eq => fresh (List.mem_cons.mpr (.inl eq.symm))
+    have tail := ih (fun h => fresh (List.mem_cons.mpr (.inr h)))
+    apply Chain.next lt
+    simpa [insertRev,ne] using tail
+
+theorem incoming_exact (g : CSR) (v e : Nat) (log : List (Nat × Nat)) :
+    e ∈ incoming g v log ↔ e ∈ log.map Prod.snd ∧ v = g.targets e := by
+  induction log with
+  | nil => simp [incoming]
+  | cons a rest ih =>
+    obtain ⟨u,f⟩ := a
+    rw [incoming,List.map_cons]
+    by_cases eq : e = f
+    · subst f
+      by_cases dest : v = g.targets e
+      · simp [dest]
+      · simp [dest,ih]
+    · split <;> simp [eq,ih]
+
+theorem buildRev_chains (g : CSR) (log : List (Nat × Nat))
+    (legal : ∀ a ∈ log, Legal g a.1 a.2) (uniq : (log.map Prod.snd).Nodup) :
+    ∀ v, Chain g (buildRev g log).prev ((buildRev g log).first v) (incoming g v log) := by
+  induction log with
+  | nil => exact fun _ => .stop
+  | cons a rest ih =>
+    obtain ⟨u,e⟩ := a
+    rw [List.map_cons,List.nodup_cons] at uniq
+    have old := ih (fun a ha => legal a (List.mem_cons.mpr (.inr ha))) uniq.2
+    intro v
+    have prior := chain_fresh u e (r := buildRev g rest) (old v)
+      (fun h => uniq.1 ((incoming_exact g v e rest).mp h).1)
+    rw [buildRev,incoming]
+    by_cases eq : v = g.targets e
+    · subst v
+      rw [ite_eq_left rfl]
+      have he := legal (u,e) (by simp)
+      have head : (insertRev g (buildRev g rest) u e).first (g.targets e) = e := by
+        simp [insertRev]
+      rw [head]
+      apply Chain.next he.2.1
+      simpa [insertRev] using prior
+    · rw [ite_eq_right eq]
+      simpa [insertRev,eq] using prior
+
+theorem buildRev_source (g : CSR) (log : List (Nat × Nat))
+    (uniq : (log.map Prod.snd).Nodup) (u e : Nat) (member : (u,e) ∈ log) :
+    (buildRev g log).src e = u := by
+  induction log with
+  | nil => exact False.elim (List.not_mem_nil member)
+  | cons a rest ih =>
+    obtain ⟨v,f⟩ := a
+    rw [List.map_cons,List.nodup_cons] at uniq
+    rcases List.mem_cons.mp member with eq | h
+    · cases eq
+      simp [buildRev,insertRev]
+    · have ne : e ≠ f := by
+        intro eq
+        have mem : e ∈ rest.map Prod.snd := List.mem_map.mpr ⟨(u,e),h,rfl⟩
+        exact uniq.1 (eq ▸ mem)
+      simpa [buildRev,insertRev,ne] using ih uniq.2 h
+
+structure VisitedRows (g : CSR) (log : List (Nat × Nat)) : Prop where
+  unique : (log.map Prod.snd).Nodup
+  exact : ∀ u e, (u,e) ∈ log ↔ RootReach g u ∧ Legal g u e
+
+theorem buildRev_index {g : CSR} {log : List (Nat × Nat)} (h : VisitedRows g log) :
+    SourceIndex g (buildRev g log).src :=
+  fun u e hr he => buildRev_source g log h.unique u e ((h.exact u e).mpr ⟨hr,he⟩)
+
+theorem reverse_row {g : CSR} {log : List (Nat × Nat)} (h : VisitedRows g log) (v : Nat) :
+    Chain g (buildRev g log).prev ((buildRev g log).first v) (incoming g v log) ∧
+    ∀ e, e ∈ incoming g v log ↔ RootReach g ((buildRev g log).src e) ∧
+      Legal g ((buildRev g log).src e) e ∧ g.targets e = v := by
+  refine ⟨buildRev_chains g log (fun a ha => ((h.exact a.1 a.2).mp ha).2) h.unique v,?_⟩
+  intro e
+  rw [incoming_exact]
+  constructor
+  · rintro ⟨mem,eq⟩
+    obtain ⟨⟨u,f⟩,pair,same⟩ := List.mem_map.mp mem
+    change f = e at same
+    subst f
+    have good := (h.exact u e).mp pair
+    rw [buildRev_index h u e good.1 good.2]
+    exact ⟨good.1,good.2,eq.symm⟩
+  · rintro ⟨hr,leg,eq⟩
+    exact ⟨List.mem_map.mpr ⟨(_,e),(h.exact _ e).mpr ⟨hr,leg⟩,rfl⟩,eq.symm⟩
+
+/-- Increasing row IDs. Filtering the universal range is extensionally
+equal to the guarded half-open source range by legal_iff_row. -/
+def rowEdges (g : CSR) (u : Nat) := (List.range g.edges).filter fun e => decide (Legal g u e)
+
+theorem row_edges_exact (g : CSR) (u e : Nat) :
+    e ∈ rowEdges g u ↔ Legal g u e := by
+  simp only [rowEdges,List.mem_filter,List.mem_range,decide_eq_true_eq]
+  exact ⟨fun h => h.2,fun h => ⟨h.2.1,h⟩⟩
+
+theorem row_edges_nodup (g : CSR) (u : Nat) : (rowEdges g u).Nodup :=
+  List.nodup_range.filter _
+
+/-- Breadth-first admission. Processed rows are separated from the
+unprocessed suffix in the queue. The source's reachable bit equals
+membership of their concatenation. -/
+def admitTargets (g : CSR) (done : List Nat) : List Nat → List Nat → List Nat
+  | [], todo => todo
+  | e::es, todo =>
+    let t := g.targets e
+    let next := if t ∈ done ++ todo then todo else todo ++ [t]
+    admitTargets g done es next
+
+theorem admissions (g : CSR) (done es todo : List Nat) (x : Nat) :
+    x ∈ done ++ admitTargets g done es todo ↔
+      x ∈ done ++ todo ∨ ∃ e ∈ es, g.targets e = x := by
+  induction es generalizing todo with
+  | nil => simp [admitTargets]
+  | cons e es ih =>
+    rw [admitTargets]
+    dsimp only
+    rw [ih]
+    by_cases old : g.targets e ∈ done ++ todo
+    · rw [ite_eq_left old]
+      constructor
+      · rintro (h | ⟨f,h,eq⟩)
+        · exact .inl h
+        · exact .inr ⟨f,List.mem_cons.mpr (.inr h),eq⟩
+      · rintro (h | ⟨f,h,eq⟩)
+        · exact .inl h
+        rcases List.mem_cons.mp h with same | rest
+        · subst f; subst x; exact .inl old
+        · exact .inr ⟨f,rest,eq⟩
+    · rw [ite_eq_right old,← List.append_assoc,List.mem_append,List.mem_singleton]
+      constructor
+      · rintro ((h|eq)|⟨f,h,eq⟩)
+        · exact .inl h
+        · exact .inr ⟨e,by simp,eq.symm⟩
+        · exact .inr ⟨f,List.mem_cons.mpr (.inr h),eq⟩
+      · rintro (h | ⟨f,h,eq⟩)
+        · exact .inl (.inl h)
+        rcases List.mem_cons.mp h with same | rest
+        · subst f; exact .inl (.inr eq.symm)
+        · exact .inr ⟨f,rest,eq⟩
+
+theorem admit_nodup (g : CSR) (done es todo : List Nat)
+    (uniq : (done ++ todo).Nodup) :
+    (done ++ admitTargets g done es todo).Nodup := by
+  induction es generalizing todo with
+  | nil => exact uniq
+  | cons e es ih =>
+    rw [admitTargets]
+    apply ih
+    split
+    · exact uniq
+    · rename_i fresh
+      rw [← List.append_assoc]
+      refine List.nodup_append.mpr ⟨uniq,by simp,?_⟩
+      intro a ha b hb eq
+      have h : b = g.targets e := by simpa using hb
+      exact fresh ((eq.trans h) ▸ ha)
+
+inductive QueueTrace (g : CSR) : List Nat → List Nat → Prop where
+  | initial : QueueTrace g [] (List.range g.roots)
+  | row {done u todo} : QueueTrace g done (u::todo) →
+      QueueTrace g (done ++ [u]) (admitTargets g (done ++ [u]) (rowEdges g u) todo)
+
+structure QueueInv (g : CSR) (done todo : List Nat) : Prop where
+  uniq : (done ++ todo).Nodup
+  roots : ∀ r, r < g.roots → r ∈ done ++ todo
+  valid : ∀ u ∈ done ++ todo, RootReach g u
+  closed : ∀ u ∈ done, ∀ e, Legal g u e → g.targets e ∈ done ++ todo
+
+theorem queue_inv {g : CSR} {done todo : List Nat} (trace : QueueTrace g done todo) :
+    QueueInv g done todo := by
+  induction trace with
+  | initial =>
+    refine ⟨List.nodup_range,fun _ hr => List.mem_range.mpr hr,?_,by simp⟩
+    intro r hr
+    exact ⟨r,List.mem_range.mp hr,[],rfl⟩
+  | @row done u todo _ ih =>
+    have order : (done ++ [u]) ++ todo = done ++ (u::todo) := by simp
+    have prior : u ∈ done ++ (u::todo) := by simp
+    have reached := ih.valid u prior
+    have mem (x : Nat) : x ∈ (done ++ [u]) ++
+        admitTargets g (done ++ [u]) (rowEdges g u) todo ↔
+        x ∈ done ++ (u::todo) ∨ ∃ e ∈ rowEdges g u, g.targets e = x := by
+      rw [admissions,order]
+    refine ⟨admit_nodup _ _ _ _ (by rw [order]; exact ih.uniq),?_,?_,?_⟩
+    · exact fun r hr => (mem r).mpr (.inl (ih.roots r hr))
+    · intro x hx
+      rcases (mem x).mp hx with old | ⟨e,he,eq⟩
+      · exact ih.valid x old
+      · rw [← eq]
+        exact root_step reached ((row_edges_exact g u e).mp he)
+    · intro x hx e leg
+      apply (mem _).mpr
+      rcases List.mem_append.mp hx with old | same
+      · exact .inl (ih.closed x old e leg)
+      · have eq := List.mem_singleton.mp same
+        subst x
+        exact .inr ⟨e,(row_edges_exact g u e).mpr leg,rfl⟩
+
+theorem queue_exact {g : CSR} {done : List Nat} (trace : QueueTrace g done []) (x : Nat) :
+    x ∈ done ↔ RootReach g x := by
+  have inv := queue_inv trace
+  constructor
+  · intro h
+    exact inv.valid _ (List.mem_append.mpr (.inl h))
+  · rintro ⟨r,hr,xs,path⟩
+    have mem : r ∈ done := by simpa using inv.roots r hr
+    clear hr
+    induction xs generalizing r with
+    | nil =>
+      change r = x at path
+      exact path ▸ mem
+    | cons e es ih =>
+      change Legal g r e ∧ Walk g (g.targets e) es x at path
+      exact ih _ path.2 (by simpa using inv.closed r mem e path.1)
+
+theorem root_bound {g : CSR} (shape : Shape g) (x : Nat)
+    (h : RootReach g x) : x < g.vertices := by
+  obtain ⟨r,hr,xs,path⟩ := h
+  have b := Nat.lt_of_lt_of_le hr shape.1
+  clear hr
+  induction xs generalizing r with
+  | nil =>
+    change r = x at path
+    exact path ▸ b
+  | cons e es ih =>
+    change Legal g r e ∧ Walk g (g.targets e) es x at path
+    exact ih _ path.2 (shape.2.2.2.2 e path.1.2.1)
+
+theorem queue_finishes {g : CSR} (shape : Shape g) (fuel : Nat)
+    {done todo : List Nat} (trace : QueueTrace g done todo)
+    (bound : g.vertices ≤ done.length + fuel) :
+    ∃ final, QueueTrace g final [] := by
+  induction fuel generalizing done todo with
+  | zero =>
+    have inv := queue_inv trace
+    have sub : done ++ todo ⊆ List.range g.vertices :=
+      fun _ h => List.mem_range.mpr (root_bound shape _ (inv.valid _ h))
+    have le := inv.uniq.length_le_of_subset sub
+    rw [List.length_append,List.length_range] at le
+    have empty : todo = [] := List.length_eq_zero_iff.mp (by omega)
+    subst todo
+    exact ⟨done,trace⟩
+  | succ n ih =>
+    cases todo with
+    | nil => exact ⟨done,trace⟩
+    | cons u rest =>
+      apply ih (QueueTrace.row trace)
+      simp only [List.length_append,List.length_cons,List.length_nil]
+      omega
+
+def visits (g : CSR) : List Nat → List (Nat × Nat)
+  | [] => []
+  | u::us => (rowEdges g u).map (fun e => (u,e)) ++ visits g us
+
+theorem visits_mem (g : CSR) (xs : List Nat) (u e : Nat) :
+    (u,e) ∈ visits g xs ↔ u ∈ xs ∧ Legal g u e := by
+  induction xs with
+  | nil => simp [visits]
+  | cons a xs ih =>
+    rw [visits,List.mem_append,ih,List.mem_cons]
+    constructor
+    · rintro (first | ⟨tail,legal⟩)
+      · obtain ⟨f,hf,eq⟩ := List.mem_map.mp first
+        change (a,f) = (u,e) at eq
+        cases eq
+        exact ⟨.inl rfl,(row_edges_exact _ _ _).mp hf⟩
+      · exact ⟨.inr tail,legal⟩
+    · rintro ⟨same | mem,legal⟩
+      · subst u
+        exact .inl (List.mem_map.mpr ⟨e,(row_edges_exact _ _ _).mpr legal,rfl⟩)
+      · exact .inr ⟨mem,legal⟩
+
+theorem visits_unique (g : CSR) (shape : Shape g) (xs : List Nat) (nd : xs.Nodup) :
+    ((visits g xs).map Prod.snd).Nodup := by
+  induction xs with
+  | nil => simp [visits]
+  | cons a xs ih =>
+    obtain ⟨fresh,tail⟩ := List.nodup_cons.mp nd
+    have eq : ((rowEdges g a).map (fun e => (a,e))).map Prod.snd = rowEdges g a := by
+      simp [List.map_map,Function.comp_def]
+    rw [visits,List.map_append,eq]
+    refine List.nodup_append.mpr ⟨row_edges_nodup _ _,ih tail,?_⟩
+    intro e he f hf same
+    subst f
+    obtain ⟨⟨v,x⟩,mem,eqx⟩ := List.mem_map.mp hf
+    change x = e at eqx
+    subst x
+    have fact := (visits_mem g xs v e).mp mem
+    have va := unique_src g shape fact.2 ((row_edges_exact g a e).mp he)
+    exact fresh (va ▸ fact.1)
+
+theorem visited_rows {g : CSR} (shape : Shape g) {done : List Nat}
+    (trace : QueueTrace g done []) : VisitedRows g (visits g done).reverse := by
+  have nd : done.Nodup := by simpa using (queue_inv trace).uniq
+  constructor
+  · rw [List.map_reverse]
+    exact (visits_unique g shape done nd).reverse
+  · intro u e
+    rw [List.mem_reverse,visits_mem,queue_exact trace u]
+
+theorem transpose_total (g : CSR) (shape : Shape g) :
+    ∃ done, QueueTrace g done [] ∧ VisitedRows g (visits g done).reverse ∧
+      SourceIndex g (buildRev g (visits g done).reverse).src := by
+  obtain ⟨done,h⟩ := queue_finishes shape g.vertices QueueTrace.initial (by simp)
+  have rows := visited_rows shape h
+  exact ⟨done,h,rows,buildRev_index rows⟩
+
+/-- The nested scan in fair_cycle filters the outgoing slots of each
+member by the kept bit and equality of the target label to the seed. -/
+def collectInside (g : CSR) (keep : Row) (label : Nat → Nat) (c : Nat)
+    (members : List Nat) : List Nat :=
+  members.flatMap fun u =>
+    (rowEdges g u).filter fun e => keep e && decide (label (g.targets e) = c)
+
+theorem inside_exact {g : CSR} {keep : Row} {label : Nat → Nat} {c : Nat}
+    (members : List Nat) (membership : ∀ u, u ∈ members ↔ RootReach g u ∧ label u = c)
+    (e : Nat) :
+    e ∈ collectInside g keep label c members ↔ Internal g keep label c e := by
+  unfold collectInside
+  rw [List.mem_flatMap]
+  constructor
+  · rintro ⟨u,hu,he⟩
+    have member := (membership u).mp hu
+    obtain ⟨leg,h⟩ := List.mem_filter.mp he
+    have cond := Bool.and_eq_true.mp h
+    exact ⟨u,member.1,(row_edges_exact g u e).mp leg,cond.1,member.2,
+      of_decide_eq_true cond.2⟩
+  · rintro ⟨u,hu,leg,k,lu,lt⟩
+    refine ⟨u,(membership u).mpr ⟨hu,lu⟩,List.mem_filter.mpr ⟨(row_edges_exact g u e).mpr leg,?_⟩⟩
+    exact Bool.and_eq_true.mpr ⟨k,decide_eq_true lt⟩
+
+/-- A previous component can delete only edges whose source belongs to
+its own block. Thus collecting a new block from the live mask is exactly
+the same operation as collecting it from the entry mask. -/
+theorem collect_unchanged (g : CSR) (entry live : Row) (label : Nat → Nat)
+    (c : Nat) (members : List Nat)
+    (unchanged : ∀ u ∈ members, ∀ e, Legal g u e → live e = entry e) :
+    collectInside g live label c members = collectInside g entry label c members := by
+  induction members with
+  | nil => rfl
+  | cons u us ih =>
+    have eq : ((rowEdges g u).filter fun e => live e && decide (label (g.targets e) = c)) =
+        ((rowEdges g u).filter fun e => entry e && decide (label (g.targets e) = c)) := by
+      apply List.filter_congr
+      intro e he
+      rw [unchanged u (by simp) e ((row_edges_exact _ _ _).mp he)]
+    have tail := ih (fun v h => unchanged v (List.mem_cons.mpr (.inr h)))
+    unfold collectInside at tail ⊢
+    rw [List.flatMap_cons,List.flatMap_cons,eq,tail]
+
+theorem prunePairs_outside (inside : List Nat) (pairs : List (Row × Row))
+    (live : Row) (e : Nat) (outside : e ∉ inside) :
+    prunePairs inside live pairs e = live e := by
+  induction pairs generalizing live with
+  | nil => rfl
+  | cons p ps ih =>
+    rw [prunePairs,ih]
+    split
+    · simp [prune,outside]
+    · rfl
+
+theorem prune_foreign {g : CSR} (shape : Shape g) {entry : Row}
+    (round : Round g entry) (c u e : Nat) (pairs : List (Row × Row))
+    (live : Row) (foreign : round.partition.label u ≠ c) (leg : Legal g u e) :
+    prunePairs (round.rows c) live pairs e = live e := by
+  apply prunePairs_outside
+  intro h
+  obtain ⟨v,_,lv,_,label,_⟩ := (round.captured c e).mp h
+  exact foreign (by rw [unique_src g shape leg lv]; exact label)
+
+/- Refine the pop boundary using the actual unexamined CSR row suffix of
+each active frame. Advancing a cursor removes the head of this suffix;
+the separate discovery and skip constructors enforce the source guard. -/
+abbrev Frame := Nat × List Nat
+
+def stackIds (st : List Frame) : List Nat := st.map Prod.fst
+
+def Seen (done : List Nat) (st : List Frame) (v : Nat) : Prop :=
+  v ∈ done ∨ v ∈ stackIds st
+
+def Covered (g : CSR) (k : Row) (done : List Nat) (st : List Frame) : Prop :=
+  ∀ f ∈ st, ∀ e, Legal g f.1 e → k e = true → e ∈ f.2 ∨ Seen done st (g.targets e)
+
+def Positioned (rank : Nat → Nat) (done : List Nat) : Prop :=
+  ∀ i v, done[i]? = some v → rank v = i
+
+theorem positioned_snoc {rank : Nat → Nat} {done : List Nat} {u : Nat}
+    (endPos : Positioned rank (done ++ [u])) :
+    Positioned rank done ∧ rank u = done.length := by
+  constructor
+  · intro i v hi
+    apply endPos
+    rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hi).choose,hi]
+  · apply endPos
+    rw [List.getElem?_append_right (Nat.le_refl _)]
+    simp
+
+theorem positioned_lt {rank : Nat → Nat} {done : List Nat} (pos : Positioned rank done)
+    (v : Nat) (h : v ∈ done) : rank v < done.length := by
+  have lt := List.idxOf_lt_length_of_mem h
+  have eq : done[done.idxOf v]? = some v :=
+    List.getElem?_eq_some_iff.mpr ⟨lt,List.getElem_idxOf lt⟩
+  rw [pos _ _ eq]
+  exact lt
+
+theorem positions {done : List Nat} (nd : done.Nodup) : Positioned (fun x => done.idxOf x) done := by
+  intro i v hi
+  have hv := List.mem_of_getElem? hi
+  obtain ⟨lt,eq⟩ := List.getElem?_eq_some_iff.mp hi
+  exact nd.eq_of_getElem_eq (List.idxOf_lt_length_of_mem hv) lt
+    ((List.getElem_idxOf (List.idxOf_lt_length_of_mem hv)).trans eq.symm)
+
+inductive Cursor (g : CSR) (k : Row) : List Nat → List Frame → Prop where
+  | initial : Cursor g k [] []
+  | seed {done u} : Cursor g k done [] → RootReach g u → u ∉ done →
+      Cursor g k done [(u,rowEdges g u)]
+  | skip {done u e es st} : Cursor g k done ((u,e::es)::st) →
+      (k e = false ∨ Seen done ((u,e::es)::st) (g.targets e)) →
+      Cursor g k done ((u,es)::st)
+  | push {done u e es st} : Cursor g k done ((u,e::es)::st) →
+      Legal g u e → k e = true → ¬ Seen done ((u,e::es)::st) (g.targets e) →
+      Cursor g k done ((g.targets e,rowEdges g (g.targets e))::(u,es)::st)
+  | pop {done u st} : Cursor g k done ((u,[])::st) → Cursor g k (done ++ [u]) st
+
+theorem cover_advance {g : CSR} {k : Row} {done : List Nat} {u e : Nat}
+    {es : List Nat} {st : List Frame}
+    (old : Covered g k done ((u,e::es)::st))
+    {after : List Frame}
+    (mono : ∀ v, Seen done ((u,e::es)::st) v → Seen done after v)
+    (visited : k e = true → Seen done after (g.targets e))
+    (f : Frame) (hf : f ∈ (u,es)::st)
+    (i : Nat) (leg : Legal g f.1 i) (ki : k i = true) :
+    i ∈ f.2 ∨ Seen done after (g.targets i) := by
+  rcases List.mem_cons.mp hf with eq | tail
+  · subst f
+    rcases old (u,e::es) (by simp) i leg ki with left | seen
+    · rcases List.mem_cons.mp left with same | rest
+      · subst i
+        exact .inr (visited ki)
+      · exact .inl rest
+    · exact .inr (mono _ seen)
+  · exact (old f (List.mem_cons.mpr (.inr tail)) i leg ki).imp_right (mono _)
+
+theorem cursor_covered {g : CSR} {k : Row} {done : List Nat} {st : List Frame}
+    (trace : Cursor g k done st) : Covered g k done st := by
+  induction trace with
+  | initial => intro _ h; exact False.elim (List.not_mem_nil h)
+  | @seed done u _ _ _ _ =>
+    intro f hf i leg _
+    have eq := List.mem_singleton.mp hf
+    subst f
+    exact .inl ((row_edges_exact g u i).mpr leg)
+  | @skip done u e es st _ guard ih =>
+    exact cover_advance ih (after := (u,es)::st) (fun _ h => h)
+      (fun keep => guard.resolve_left (by simp [keep]))
+  | @push done u e es st _ _ _ _ ih =>
+    intro f hf i leg ki
+    rcases List.mem_cons.mp hf with same | tail
+    · subst f
+      exact .inl ((row_edges_exact _ _ _).mpr leg)
+    · apply cover_advance ih (after := (g.targets e,rowEdges g (g.targets e))::(u,es)::st)
+        _ _ f tail i leg ki
+      · intro v h
+        exact h.imp_right (fun mem => List.mem_cons.mpr (.inr mem))
+      · exact fun _ => .inr (List.mem_cons.mpr (.inl rfl))
+  | @pop done u st _ ih =>
+    intro f hf i leg ki
+    rcases ih f (List.mem_cons.mpr (.inr hf)) i leg ki with left | seen
+    · exact .inl left
+    · right
+      rcases seen with old | active
+      · exact .inl (List.mem_append.mpr (.inl old))
+      rcases List.mem_cons.mp active with same | rest
+      · exact .inl (List.mem_append.mpr (.inr (List.mem_singleton.mpr same)))
+      · exact .inr rest
+
+theorem cursor_trace {g : CSR} {k : Row} {done : List Nat} {st : List Frame}
+    (trace : Cursor g k done st) (rank : Nat → Nat) (pos : Positioned rank done) :
+    FinishTrace g k rank done.length (stackIds st) := by
+  induction trace with
+  | initial => exact .beginScan
+  | seed _ reach _ ih => exact .seed (ih pos) reach
+  | skip _ _ ih => exact ih pos
+  | push _ leg hk _ ih => exact .push (ih pos) leg hk
+  | @pop done u st before ih =>
+    obtain ⟨old,last⟩ := positioned_snoc pos
+    rw [List.length_append,List.length_singleton]
+    apply FinishTrace.pop (ih old) last
+    intro e leg hk
+    have seen := (cursor_covered before (u,[]) (by simp) e leg hk).resolve_left
+      (fun h => List.not_mem_nil h)
+    exact seen.imp_left (positioned_lt old _)
+
+theorem cursor_unique {g : CSR} {k : Row} {done : List Nat} {st : List Frame}
+    (trace : Cursor g k done st) : (done ++ stackIds st).Nodup := by
+  induction trace with
+  | initial => simp [stackIds]
+  | @seed done u _ _ fresh ih =>
+    have nd : done.Nodup := by simpa [stackIds] using ih
+    change (done ++ [u]).Nodup
+    refine List.nodup_append.mpr ⟨nd,by simp,?_⟩
+    intro a ha b hb eq
+    exact fresh ((eq.trans (List.mem_singleton.mp hb)) ▸ ha)
+  | skip _ _ ih => exact ih
+  | @push done u e es st _ _ _ fresh ih =>
+    change (done ++ g.targets e :: u :: stackIds st).Nodup
+    obtain ⟨hd,hs,dis⟩ := List.nodup_append.mp ih
+    refine List.nodup_append.mpr ⟨hd,List.nodup_cons.mpr ⟨fun h => fresh (.inr h),hs⟩,?_⟩
+    intro a ha b hb eq
+    rcases List.mem_cons.mp hb with same | rest
+    · exact fresh (.inl ((eq.trans same) ▸ ha))
+    · exact dis a ha b rest eq
+  | @pop done u st _ ih =>
+    rw [List.append_assoc]
+    exact ih
+
+theorem cursor_boundary {g : CSR} {k : Row} {done : List Nat}
+    (trace : Cursor g k done []) (complete : ∀ v, RootReach g v → v ∈ done) :
+    PopBoundary g k (fun u => done.idxOf u) := by
+  have nd : done.Nodup := by simpa [stackIds] using cursor_unique trace
+  have pos := positions nd
+  apply finish_boundary (n := done.length) _ _ (cursor_trace trace _ pos)
+  · intro u v hu hv eq
+    have iu := List.idxOf_lt_length_of_mem (complete u hu)
+    have iv := List.idxOf_lt_length_of_mem (complete v hv)
+    have atU : done[done.idxOf u]? = some u :=
+      List.getElem?_eq_some_iff.mpr ⟨iu,List.getElem_idxOf iu⟩
+    have atV : done[done.idxOf v]? = some v :=
+      List.getElem?_eq_some_iff.mpr ⟨iv,List.getElem_idxOf iv⟩
+    change done.idxOf u = done.idxOf v at eq
+    rw [eq,atV] at atU
+    exact (Option.some.inj atU).symm
+  · exact fun u h => List.idxOf_lt_length_of_mem (complete u h)
+
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
 #print axioms row_recurrence
@@ -1633,4 +2205,34 @@ theorem search_exact (g : CSR) (shape : Shape g) (src : Nat → Nat)
 #print axioms iterate_correct
 #print axioms count_true
 #print axioms search_exact
+#print axioms chain_fresh
+#print axioms incoming_exact
+#print axioms buildRev_chains
+#print axioms buildRev_source
+#print axioms buildRev_index
+#print axioms reverse_row
+#print axioms row_edges_exact
+#print axioms row_edges_nodup
+#print axioms admissions
+#print axioms admit_nodup
+#print axioms queue_inv
+#print axioms queue_exact
+#print axioms root_bound
+#print axioms queue_finishes
+#print axioms visits_mem
+#print axioms visits_unique
+#print axioms visited_rows
+#print axioms transpose_total
+#print axioms inside_exact
+#print axioms collect_unchanged
+#print axioms prunePairs_outside
+#print axioms prune_foreign
+#print axioms positioned_snoc
+#print axioms positioned_lt
+#print axioms positions
+#print axioms cover_advance
+#print axioms cursor_covered
+#print axioms cursor_trace
+#print axioms cursor_unique
+#print axioms cursor_boundary
 end SanguineFairSearch
