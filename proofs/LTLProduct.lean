@@ -1113,6 +1113,158 @@ theorem eval_prefix_exact (atoms steps : Nat → Bool) (nodes : List RawNode)
   exact eval_congr atoms steps _ _ _ _ i na ne n wh
     (fun j hj => eval_prior atoms steps nodes guess i j (Nat.le_of_lt lt) hj)
 
+theorem tracked_lt (nodes : List RawNode) (na ne : Nat) (well : NodesSpec na ne 0 nodes)
+    (j : Nat) (hj : Tracked nodes j) : j < nodes.length := by
+  obtain ⟨i, n, idx, need⟩ := hj
+  have lt := (List.getElem?_eq_some_iff.mp idx).choose
+  have wh : NodeSpec na ne i n := by simpa using nodeAt_spec na ne 0 i nodes n well idx
+  cases n <;> simp [Needed, NodeSpec] at need wh <;> omega
+
+def currentWord (nodes : List RawNode) (vals : Nat → Bool) :=
+  accumulate (trackedIds nodes) vals (List.range nodes.length) 0
+
+theorem eval_current_exact (nodes : List RawNode) (na ne : Nat)
+    (well : NodesSpec na ne 0 nodes) (vals : Nat → Bool) :
+    currentWord nodes vals = pack (trackedIds nodes) vals := by
+  apply bounded_word_ext _ (trackedIds_unique nodes) _ _
+    (accumulate_lt _ _ _ _ (Nat.pow_pos (by decide))) (pack_lt _ _)
+  intro j mem
+  have lt := tracked_lt nodes na ne well j ((trackedIds_spec nodes j).mp mem)
+  rw [pack_roundtrip _ _ _ mem, Bool.eq_iff_iff, currentWord, accumulate_bit _ _ _ _ _ mem]
+  simp [lt]
+
+def edgeValues (atoms steps : Nat → Nat → Bool) (nodes : List RawNode)
+    (guesses : Nat → Nat) (t : Nat) : Nat → Bool :=
+  evalValues (atoms t) (steps t) nodes (guesses t)
+
+/-- The guesses are the ones examined by the finite inner loop.
+The initial edge has its own false-root filter, while the successor's
+current word must always agree with the last incoming guess. -/
+def PackedTrace (atoms steps : Nat → Nat → Bool) (nodes : List RawNode)
+    (root : Nat) (guesses : Nat → Nat) : Prop :=
+  let vals := edgeValues atoms steps nodes guesses
+  (∀ t, guesses t < combinations nodes) ∧
+  vals 0 root = false ∧
+  (∀ t, guesses t = currentWord nodes (vals (t + 1))) ∧
+  ∀ i ∈ justiceIds nodes,
+    InfOften (fun t => (bitMask (trackedIds nodes) i &&& justiceWord nodes (vals t)) ≠ 0)
+
+theorem packed_trace_sound (atoms steps : Nat → Nat → Bool) (nodes : List RawNode)
+    (na ne root : Nat) (node : RawNode) (well : NodesSpec na ne 0 nodes)
+    (idx : nodes[root]? = some node) (guesses : Nat → Nat)
+    (h : PackedTrace atoms steps nodes root guesses) :
+    ¬ semantic (asStreams atoms) (asStreams steps) nodes root 0 := by
+  let v := edgeValues atoms steps nodes guesses
+  obtain ⟨bound, hf, link, justice⟩ := h
+  have ok : combinations nodes ≠ 0 := Nat.ne_of_gt (Nat.lt_of_le_of_lt (Nat.zero_le _) (bound 0))
+  have hb : ∀ t, guesses t < 2 ^ (trackedIds nodes).length := by
+    rw [← combinations_of_success nodes ok]
+    exact bound
+  apply (counterexample_rows_iff _ _ _ na ne root node well idx).mp
+  refine ⟨asStreams v, unpacked nodes guesses, ⟨?_, ?_⟩, ?_⟩
+  · apply (packed_linked_iff nodes v guesses hb).mpr
+    intro t
+    rw [← eval_current_exact nodes na ne well]
+    exact link t
+  · intro i n get
+    refine ⟨?_, (justice_rows_iff nodes na ne well v).mp justice i n get⟩
+    intro t
+    apply (evaluateNode_spec atoms steps v nodes guesses i n t).mp
+    exact eval_prefix_exact (atoms t) (steps t) nodes (guesses t) na ne well i n get
+  · change ¬ edgeValues atoms steps nodes guesses 0 root = true
+    rw [hf]
+    decide
+
+/-- A linked family of Boolean rows satisfying the local equations agrees
+with the actual postorder evaluator on every node at every edge. -/
+theorem eval_unique (atoms steps v : Nat → Nat → Bool) (nodes : List RawNode)
+    (guesses : Nat → Nat) (na ne : Nat) (well : NodesSpec na ne 0 nodes)
+    (localRows : ∀ i n, nodes[i]? = some n → ∀ t,
+      EdgeAt (asStreams atoms) (asStreams steps) (asStreams v)
+        (unpacked nodes guesses) i n t) :
+    ∀ i n, nodes[i]? = some n → ∀ t, edgeValues atoms steps nodes guesses t i = v t i := by
+  intro i
+  induction i using Nat.strongRecOn with
+  | ind i ih =>
+    intro n idx t
+    have wh : NodeSpec na ne i n := by simpa using nodeAt_spec na ne 0 i nodes n well idx
+    have he := (evaluateNode_spec atoms steps v nodes guesses i n t).mpr (localRows i n idx t)
+    unfold edgeValues
+    rw [eval_prefix_exact _ _ _ _ na ne well i n idx, he]
+    apply eval_congr _ _ _ _ _ _ i na ne n wh
+    intro j hj
+    obtain ⟨prior, get⟩ := earlier_exists nodes i j n hj idx
+    exact ih j hj prior get t
+
+theorem packed_trace_complete (atoms steps : Nat → Nat → Bool) (nodes : List RawNode)
+    (na ne root : Nat) (node : RawNode) (well : NodesSpec na ne 0 nodes)
+    (idx : nodes[root]? = some node) (ok : combinations nodes ≠ 0)
+    (hf : ¬ semantic (asStreams atoms) (asStreams steps) nodes root 0) :
+    ∃ guesses, PackedTrace atoms steps nodes root guesses := by
+  classical
+  let den := semantic (asStreams atoms) (asStreams steps) nodes
+  let v : Nat → Nat → Bool := fun t i => decide (den i t)
+  let guesses := fun t => pack (trackedIds nodes) (v (t + 1))
+  have hv : asStreams v = den := by
+    funext i t
+    simp [asStreams, v]
+  have hb : ∀ t, guesses t < 2 ^ (trackedIds nodes).length := fun t => pack_lt _ _
+  have link := (packed_linked_iff nodes v guesses hb).mpr (fun _ => rfl)
+  have ht : Tableau (asStreams atoms) (asStreams steps) nodes (asStreams v) := by
+    rw [hv]
+    exact tableau_complete _ _ _ na ne well
+  have loc : ∀ i n, nodes[i]? = some n → ∀ t, EdgeAt (asStreams atoms)
+      (asStreams steps) (asStreams v) (unpacked nodes guesses) i n t :=
+    fun i n get => (linked_local _ _ _ _ nodes i n get link).mpr (ht i n get).1
+  have eq := eval_unique atoms steps v nodes guesses na ne well loc
+  let out := edgeValues atoms steps nodes guesses
+  have agree (i : Nat) (hi : i < nodes.length) (t : Nat) : out t i = v t i :=
+    eq i nodes[i] (List.getElem?_eq_some_iff.mpr ⟨hi, rfl⟩) t
+  refine ⟨guesses, ?_, ?_, ?_, ?_⟩
+  · rw [combinations_of_success nodes ok]
+    exact hb
+  · rw [eq root node idx 0]
+    change ¬ den root 0 at hf
+    simp [v, hf]
+  · intro t
+    rw [eval_current_exact nodes na ne well]
+    apply bounded_word_ext _ (trackedIds_unique nodes) _ _ (hb t) (pack_lt _ _)
+    intro j mem
+    have lt := tracked_lt nodes na ne well j ((trackedIds_spec nodes j).mp mem)
+    unfold guesses
+    rw [pack_roundtrip _ _ _ mem, pack_roundtrip _ _ _ mem]
+    exact (agree j lt (t + 1)).symm
+  · apply (justice_rows_iff nodes na ne well out).mpr
+    intro i n get
+    have lt := (List.getElem?_eq_some_iff.mp get).choose
+    have wh : NodeSpec na ne i n := by simpa using nodeAt_spec na ne 0 i nodes n well get
+    have same (j : Nat) (hj : j < nodes.length) : asStreams out j = asStreams v j := by
+      funext t
+      simp only [asStreams, agree j hj]
+    rw [same i lt]
+    have h := (ht i n get).2
+    cases n with
+    | eventually a | globally a =>
+      simp only [JusticeAt, same a (Nat.lt_trans wh lt)]
+      exact h
+    | u a b | r a b =>
+      simp only [JusticeAt, same b (Nat.lt_trans wh.2 lt)]
+      exact h
+    | w a b =>
+      simp only [JusticeAt, same a (Nat.lt_trans wh.1 lt)]
+      exact h
+    | _ => trivial
+
+theorem packed_trace_iff (atoms steps : Nat → Nat → Bool) (nodes : List RawNode)
+    (na ne root : Nat) (node : RawNode) (well : NodesSpec na ne 0 nodes)
+    (idx : nodes[root]? = some node) (ok : combinations nodes ≠ 0) :
+    (∃ guesses, PackedTrace atoms steps nodes root guesses) ↔
+      ¬ semantic (asStreams atoms) (asStreams steps) nodes root 0 := by
+  constructor
+  · rintro ⟨guesses, h⟩
+    exact packed_trace_sound atoms steps nodes na ne root node well idx guesses h
+  · exact packed_trace_complete atoms steps nodes na ne root node well idx ok
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -1181,5 +1333,11 @@ theorem eval_prefix_exact (atoms steps : Nat → Bool) (nodes : List RawNode)
 #print axioms evalPrefix_stable
 #print axioms eval_prior
 #print axioms eval_prefix_exact
+#print axioms tracked_lt
+#print axioms eval_current_exact
+#print axioms packed_trace_sound
+#print axioms eval_unique
+#print axioms packed_trace_complete
+#print axioms packed_trace_iff
 
 end SanguineLTL
