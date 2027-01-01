@@ -2963,6 +2963,112 @@ theorem link_sound {g : CSR} {c : Component g} {start goal : Nat} {path : List N
   obtain ⟨_,_,_,_,_,_,t,rfl⟩ := out
   exact (back_sound t).2
 
+/-- The witness loop inserts a computed link before each selected edge,
+then one last computed link back to the start. -/
+inductive Emission {g : CSR} (c : Component g) (start : Nat) :
+    Nat → List Nat → List Nat → Prop where
+  | close {u path} : LinkOutput c u start path → Emission c start u [] path
+  | take {u e es path tail} : LinkOutput c u (c.src e) path →
+      Emission c start (g.targets e) es tail →
+      Emission c start u (e::es) (path ++ (e::tail))
+
+theorem emit_total {g : CSR} (shape : Shape g) {c : Component g} {start u : Nat}
+    (hs : c.member start) (hu : c.member u) (bound : u < g.vertices)
+    (chosen : List Nat) (sub : ∀ e ∈ chosen, e ∈ c.inside) :
+    ∃ ws, Emission c start u chosen ws := by
+  induction chosen generalizing u with
+  | nil =>
+    obtain ⟨path,h⟩ := link_total shape bound hu hs
+    exact ⟨_,.close h⟩
+  | cons e es ih =>
+    obtain ⟨source,target,leg⟩ := c.edgeSound e (sub e (by simp))
+    obtain ⟨path,h⟩ := link_total shape bound hu source
+    obtain ⟨tail,t⟩ := ih target (shape.2.2.2.2 e leg.2.1)
+      (fun f hf => sub f (List.mem_cons.mpr (.inr hf)))
+    exact ⟨_,.take h t⟩
+
+theorem emit_sound {g : CSR} {c : Component g} {start u : Nat} {chosen ws : List Nat}
+    (trace : Emission c start u chosen ws) (sub : ∀ e ∈ chosen, e ∈ c.inside) :
+    Walk g u ws start ∧ (∀ e ∈ chosen, e ∈ ws) ∧ (∀ e ∈ ws, e ∈ c.inside) := by
+  induction trace with
+  | close link => exact ⟨(link_sound link).1,by simp,(link_sound link).2⟩
+  | @take u e es path tail link _ ih =>
+    have he := sub e (by simp)
+    obtain ⟨walk,inside⟩ := link_sound link
+    obtain ⟨rest,visit,allowed⟩ := ih (fun f hf => sub f (List.mem_cons.mpr (.inr hf)))
+    refine ⟨walk_append g path (e::tail) u (c.src e) start walk
+      ⟨(c.edgeSound e he).2.2,rest⟩,?_,?_⟩
+    · intro f hf
+      exact List.mem_append.mpr (.inr (List.mem_cons.mpr
+        ((List.mem_cons.mp hf).imp_right (visit f))))
+    · intro f hf
+      rcases List.mem_append.mp hf with h | h
+      · exact inside f h
+      · rcases List.mem_cons.mp h with eq | mem
+        · subst f
+          exact he
+        · exact allowed _ mem
+
+def WitnessOutput {g : CSR} (c : Component g) (parent : Nat → Nat)
+    (done chosen : List Nat) (w : Witness) : Prop :=
+  ∃ e es rev r ws, chosen = e::es ∧
+    BackTrace g c.src parent (fun v => v < g.roots) (fun _ => True)
+      (done ++ []) (c.src e) rev r ∧
+    Emission c (c.src e) (c.src e) chosen ws ∧
+    w = ⟨true,true,r,rev.reverse,ws⟩
+
+theorem witness_output_sound {g : CSR} {c : Component g} {parent : Nat → Nat}
+    {done : List Nat} {w : Witness} (required : List Row) (pairs : List (Row × Row))
+    (ok : classify c.inside required pairs = .accept)
+    (out : WitnessOutput c parent done (chooseEdges c.inside required pairs) w) :
+    replay g w required pairs = true := by
+  obtain ⟨e,es,rev,r,ws,eq,t,emit,rfl⟩ := out
+  obtain ⟨_,sub,req,resp⟩ := chosen_contract _ _ _ ok
+  obtain ⟨root,stem,_⟩ := back_sound t
+  obtain ⟨loopPath,visitsAll,inside⟩ := emit_sound emit sub
+  have ne : ws ≠ [] := by
+    have mem := visitsAll e (by rw [eq];simp)
+    intro nil
+    rw [nil] at mem
+    exact List.not_mem_nil mem
+  apply (replay_correct g _ required pairs).mpr
+  refine ⟨⟨rfl,rfl,root,ne⟩,c.src e,stem,loopPath,?_,?_⟩
+  · intro row hr
+    obtain ⟨x,hx,hit⟩ := req row hr
+    exact ⟨x,visitsAll _ hx,hit⟩
+  · intro pair hp active
+    obtain ⟨x,hx,hit⟩ := active
+    obtain ⟨y,hy,taken⟩ := resp pair hp ⟨x,inside _ hx,hit⟩
+    exact ⟨y,visitsAll _ hy,taken⟩
+
+theorem witness_output_total {g : CSR} (shape : Shape g) {src parent : Nat → Nat}
+    (index : SourceIndex g src) {done : List Nat} (queue : ParentQueue g done [] parent)
+    {k : Row} (r : Round g k) (id : Nat) (required : List Row) (pairs : List (Row × Row))
+    (ok : classify (r.rows id) required pairs = .accept) :
+    let c := frozenComponent r.partition id (r.rows id) src index (r.captured id)
+    ∃ w, WitnessOutput c parent done (chooseEdges (r.rows id) required pairs) w ∧
+      replay g w required pairs = true ∧
+      ∃ run : Run g, AcceptRun run required pairs ∧
+        run.edge = playEdge g w ∧ run.vertex 0 = w.root := by
+  let c := frozenComponent r.partition id (r.rows id) src index (r.captured id)
+  let chosen := chooseEdges (r.rows id) required pairs
+  obtain ⟨ne,sub,_,_⟩ := chosen_contract _ _ _ ok
+  have head : ∃ e es, chosen = e::es := by
+    change chosen ≠ [] at ne
+    cases eq : chosen with
+    | nil => exact False.elim (ne eq)
+    | cons e es => exact ⟨e,es,rfl⟩
+  obtain ⟨e,es,eq⟩ := head
+  have mem : e ∈ chosen := by rw [eq];simp
+  obtain ⟨hs,_,leg⟩ := c.edgeSound e (sub e mem)
+  have reached : RootReach g (c.src e) := hs.1
+  obtain ⟨rev,root,back,_,_⟩ := parent_prefix index queue _ reached
+  obtain ⟨ws,emit⟩ := emit_total shape hs hs leg.1 chosen sub
+  let w : Witness := ⟨true,true,root,rev.reverse,ws⟩
+  have output : WitnessOutput c parent done chosen w := ⟨e,es,rev,root,ws,eq,back,emit,rfl⟩
+  have sound := witness_output_sound required pairs ok output
+  exact ⟨w,output,sound,replay_accepting_run_exact _ _ _ _ sound⟩
+
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
 #print axioms row_recurrence
@@ -3096,4 +3202,8 @@ theorem link_sound {g : CSR} {c : Component g} {start goal : Nat} {path : List N
 #print axioms link_finishes
 #print axioms link_total
 #print axioms link_sound
+#print axioms emit_total
+#print axioms emit_sound
+#print axioms witness_output_sound
+#print axioms witness_output_total
 end SanguineFairSearch
