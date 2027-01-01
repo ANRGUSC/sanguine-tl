@@ -2247,4 +2247,64 @@ theorem returned_replay [DecidableEq S] [DecidableEq A] {m : Callbacks S A}
 #print axioms replayIds_snoc
 #print axioms replay_walk
 #print axioms returned_replay
+
+/-- The replaying model can differ from the exploring model. Acceptance
+still certifies a real transition in the replaying model. -/
+theorem replayOne_sound [DecidableEq S] [DecidableEq A] {m : Callbacks S A}
+    {b : AdmissionBuffer S A} {prev cur : Nat} {p : S}
+    (hp : at? b.states prev = some p) (ok : replayOne m b prev cur = true) :
+    ∃ t, at? b.states cur = some t ∧ Transition m p t := by
+  cases hs : at? b.states cur with
+  | none => simp [replayOne,hp,hs] at ok
+  | some t =>
+    cases he : at? b.entries cur with
+    | none => simp [replayOne,hp,hs,he] at ok
+    | some e =>
+      cases ht : at? b.edges.targets e.incoming with
+      | none => simp [replayOne,hp,hs,he,ht] at ok
+      | some dest =>
+        cases ha : at? b.edges.actions e.incoming with
+        | none => simp [replayOne,hp,hs,he,ht,ha] at ok
+        | some act =>
+          cases hj : at? (m.actions p) e.slot with
+          | none => simp [replayOne,hp,hs,he,ht,ha,hj] at ok
+          | some a =>
+            simp [replayOne,hp,hs,he,ht,ha,hj] at ok
+            exact ⟨t,rfl,a,at_member hj,ok.2⟩
+
+theorem replayTail_sound [DecidableEq S] [DecidableEq A] (m : Callbacks S A)
+    (b : AdmissionBuffer S A) (ids : List Nat) :
+    ∀ prev p n, at? b.states prev = some p → Distance m p n →
+      replayTail m b prev ids = true →
+      ∃ i s, (prev::ids).getLast? = some i ∧ at? b.states i = some s ∧
+        Distance m s (n+ids.length) := by
+  induction ids with
+  | nil =>
+    intro prev p n hp path _
+    exact ⟨prev,p,by simp,hp,path⟩
+  | cons cur rest ih =>
+    intro prev p n hp path ok
+    simp only [replayTail,Bool.and_eq_true] at ok
+    obtain ⟨t,ht,step⟩ := replayOne_sound hp ok.1
+    obtain ⟨i,s,last,hs,dist⟩ := ih cur t (n+1) ht (.next path step) ok.2
+    refine ⟨i,s,by simpa using last,hs,?_⟩
+    rw [List.length_cons,show n+(rest.length+1) = n+1+rest.length by omega]
+    exact dist
+
+theorem changed_replay_sound [DecidableEq S] [DecidableEq A] (m : Callbacks S A)
+    (b : AdmissionBuffer S A) (ids : List Nat) (ok : replayIds m b ids = true) :
+    ∃ i s, ids.getLast? = some i ∧ at? b.states i = some s ∧
+      Distance m s (ids.length-1) := by
+  cases ids with
+  | nil => simp [replayIds] at ok
+  | cons root rest =>
+    cases h : at? b.states root with
+    | none => simp [replayIds,h] at ok
+    | some p =>
+      simp [replayIds,h] at ok
+      simpa using replayTail_sound m b rest root p 0 h (.root ok.1) ok.2
+
+#print axioms replayOne_sound
+#print axioms replayTail_sound
+#print axioms changed_replay_sound
 end SanguineGraphRefine
