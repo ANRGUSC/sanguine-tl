@@ -53,3 +53,8 @@ Sanguine-TL, reserved &34.67&85.72&0.264&0.212\\
 \end{table}
 
 We then ran both complete checkers in all six orders of the three configurations (Table~\ref{tab:reserve}). Each verified the root verdict and replayed violations. Reservation reduced the median Raft total by 29.6\%. Savings ranged from 24.97 to 49.09 ms across paired blocks. The median labeling time rose from 42.40 to 50.37 ms, partially offsetting the build savings. The faulty Malachite total fell by 17.0\% and improved in all six blocks. On clean Malachite the two medians agreed to three decimal places and the paired differences changed sign.
+
+\subsection{Does Blood's Buffer Cache Explain the Gap?}
+Changing the host allocator leaves Blood's own per-thread buffer cache in place. We therefore repeated direct import and both queries with the default host allocator, setting \texttt{BLOOD\_RT\_NOCACHE=1} to bypass the cache and small-block slabs throughout the process, including parsing. Six blocks per graph crossed cache use with reservation (72 processes). We reversed cache order in three blocks and used the same within-process sampling as above.
+
+On Raft, disabling caching reduced the median from 128.04 to 99.52 ms without reservation and from 82.54 to 78.88 ms with reservation. On clean Malachite, disabling caching changed the corresponding medians from 0.304 to 0.299 ms and from 0.235 to 0.244 ms. On faulty Malachite, the direction reversed with reservation: disabling caching increased time from 0.299 to 0.362 ms without reservation but reduced it from 0.247 to 0.230 ms with reservation. Thus the cache provided no consistent advantage across these workloads. The host allocator comparison alone cannot identify the contribution of Blood's buffer cache.
