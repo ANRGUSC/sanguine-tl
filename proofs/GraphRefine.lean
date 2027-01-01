@@ -1150,7 +1150,7 @@ theorem queue_prepare {m : Callbacks S A} {xs : List S} {es : List ParentEntry}
     have hr := q.rank i hi e he
     simpa [show ¬ i < head by omega,show i < xs.length by omega] using hr
   · have := q.lower
-    simp only [rowEnd,rowLevel,if_neg h]
+    simp only [rowEnd,rowLevel,ite_eq_right h]
     exact ⟨q,by omega⟩
 
 theorem queue_fresh {m : Callbacks S A} {head boundary level : Nat}
@@ -1253,4 +1253,108 @@ theorem scanSlots_queue [DecidableEq S] (m : Callbacks S A) (lim : Limits)
 #print axioms queue_fresh
 #print axioms fresh_observation
 #print axioms scanSlots_queue
+
+theorem queue_seeded [DecidableEq S] {m : Callbacks S A} {limit : Nat} {xs : List S}
+    (hs : seedStates limit m.initial [] = (true,xs)) :
+    QueueFacts m 0 xs.length 0 xs (rootEntries 0 xs.length) := by
+  have hm : ∀ s, s ∈ xs ↔ s ∈ m.initial := by
+    intro s
+    have h := roots_seed_member limit m.initial [] (by rw [hs]) s
+    simpa [hs] using h
+  have nd := (roots_seed_bounded limit m.initial [] (Or.inr (Nat.zero_le _))
+    (by simp)).2
+  rw [hs] at nd
+  refine ⟨(rootEntries_length _ _).symm,Nat.zero_le _,Nat.le_refl _,?_,?_,?_,nd⟩
+  · intro s n path hn
+    cases path with
+    | root hr =>
+      obtain ⟨i,hi,he⟩ := List.mem_iff_getElem.mp ((hm _).mpr hr)
+      exact ⟨i,hi,by rw [at_option,List.getElem?_eq_getElem hi,he]⟩
+    | next _ _ => omega
+  · intro i _ e he
+    have hi := at_some_lt _ _ _ he
+    rw [rootEntries_length] at hi
+    rw [rootEntries_lookup _ _ _ hi] at he
+    cases he
+    simp [hi]
+  · intro i s e hx he
+    have hi := at_some_lt _ _ _ hx
+    rw [rootEntries_lookup _ _ _ hi] at he
+    cases he
+    exact ⟨.root ((hm s).mp (at_member hx)),fun _ _ => Nat.zero_le _⟩
+
+theorem queue_head {m : Callbacks S A} {xs : List S} {es : List ParentEntry}
+    {head boundary level : Nat} {s : S} (q : QueueFacts m head boundary level xs es)
+    (lt : head < boundary) (hs : at? xs head = some s) :
+    ∃ e, at? es head = some e ∧ e.rank = level ∧ Distance m s level := by
+  have ha := q.align
+  have hb := q.upper
+  have he : head < es.length := by omega
+  have get : at? es head = some es[head] := by
+    rw [at_option,List.getElem?_eq_getElem he]
+  have rank := q.rank head (Nat.le_refl _) _ get
+  rw [ite_eq_left lt] at rank
+  have path := (q.minimal head s _ hs get).1
+  rw [rank] at path
+  exact ⟨_,get,rank,path⟩
+
+theorem bfs_queue [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {head boundary level : Nat} {b : AdmissionBuffer S A}
+    (run : BfsPrefix m lim head boundary level b) :
+    QueueFacts m head boundary level b.states b.entries := by
+  induction run with
+  | @start xs _ hs => exact queue_seeded (m:=m) hs
+  | @row head boundary level b s c prev hs hr ih =>
+    obtain ⟨q,hlt⟩ := queue_prepare (bfs_prefix_facts prev) ih (at_some_lt _ _ _ hs)
+    obtain ⟨_,_,_,path⟩ := queue_head q hlt hs
+    have qr := scanSlots_queue m lim s head _ _ path (m.actions s) 0 b
+      (fun _ h => h) q
+    rw [hr] at qr
+    exact ⟨qr.align,hlt,qr.upper,qr.filled,
+      fun i hi => qr.rank i (by omega),qr.minimal,qr.unique⟩
+
+def rootCount [DecidableEq S] (m : Callbacks S A) (lim : Limits) : Nat :=
+  (seedStates lim.states m.initial []).2.length
+
+theorem bfs_parents [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {head boundary level : Nat} {b : AdmissionBuffer S A}
+    (run : BfsPrefix m lim head boundary level b) :
+    rootCount m lim ≤ b.entries.length ∧ ParentOK (rootCount m lim) b.entries := by
+  induction run with
+  | @start xs _ hs =>
+    simp only [rootCount,hs,seeded,rootEntries_length]
+    exact ⟨Nat.le_refl _,rootEntries_ok _⟩
+  | @row head boundary level b s c prev hs hr ih =>
+    obtain ⟨q,hlt⟩ := queue_prepare (bfs_prefix_facts prev) (bfs_queue prev)
+      (at_some_lt _ _ _ hs)
+    obtain ⟨e,he,rank,_⟩ := queue_head q hlt hs
+    have h := scanSlots_parents m.step lim s head _ _ (m.actions s) 0 b e
+      ih.2 ih.1 he rank
+    have grow := (scanSlots_prefix m.step lim s head (rowLevel head boundary level)
+      (m.actions s) 0 b).1
+    rw [hr] at grow h
+    exact ⟨Nat.le_trans ih.1 grow,h⟩
+
+/-- Shortest transition count for every admitted ID, including the frontier. -/
+theorem bfs_parent_shortest [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {head boundary level : Nat} {b : AdmissionBuffer S A}
+    (run : BfsPrefix m lim head boundary level b) (i : Nat) (s : S)
+    (hs : at? b.states i = some s) :
+    ∃ path d, parentPath b.entries (rootCount m lim) (i+1) i = some path ∧
+      ParentWalk b.entries (rootCount m lim) path i ∧
+      path.length = d+1 ∧ Minimal m s d := by
+  have q := bfs_queue run
+  have hi := at_some_lt _ _ _ hs
+  rw [q.align] at hi
+  have he : at? b.entries i = some b.entries[i] := by
+    rw [at_option,List.getElem?_eq_getElem hi]
+  obtain ⟨path,hp,hw,hl⟩ := parent_path_exact _ _ (bfs_parents run).2 (i+1) i _
+    (Nat.lt_succ_self _) he
+  exact ⟨path,_,hp,hw,hl,q.minimal i s _ hs he⟩
+
+#print axioms queue_seeded
+#print axioms queue_head
+#print axioms bfs_queue
+#print axioms bfs_parents
+#print axioms bfs_parent_shortest
 end SanguineGraphRefine
