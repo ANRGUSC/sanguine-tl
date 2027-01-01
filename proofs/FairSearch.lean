@@ -317,6 +317,184 @@ theorem prune_strict (keep : Row) (inside : List Nat) (trigger : Row) (m e : Nat
     (fun x _ h => prune_subset keep inside trigger x h)
   exact ⟨e,bound,by simp [prune,he,hk,ht],hk⟩
 
+/-- The source scans the captured inside list, not the live mask. Edge
+membership is enough to determine each of its three component decisions. -/
+inductive Decision where
+  | skip | cut | accept
+  deriving DecidableEq
+
+def badPair (inside : List Nat) (p : Row × Row) : Bool :=
+  inside.any p.1 && !(inside.any p.2)
+
+def classify (inside : List Nat) (required : List Row)
+    (pairs : List (Row × Row)) : Decision :=
+  if inside.isEmpty then .skip
+  else if !(required.all fun row => inside.any row) then .skip
+  else if pairs.any (badPair inside) then .cut else .accept
+
+/-- Exact acceptance classification. Nonempty internal edges are needed
+for a recurrent walk even when every obligation list is empty. -/
+theorem classify_accept (inside : List Nat) (required : List Row)
+    (pairs : List (Row × Row)) :
+    classify inside required pairs = .accept ↔
+      inside ≠ [] ∧ Accepted inside required pairs := by
+  unfold classify Accepted
+  cases hi : inside.isEmpty
+  · have eq : inside = [] := List.isEmpty_iff.mp hi
+    subst inside
+    simp
+  · have ne : inside ≠ [] := by
+      intro eq
+      simp [eq] at hi
+    cases hr : required.all (fun row => inside.any row) with
+    | false =>
+      have no : ¬ ∀ row ∈ required, Hit inside row := by
+        intro h
+        have all : required.all (fun row => inside.any row) = true :=
+          List.all_eq_true.mpr (fun row hm => (hit_iff inside row).mpr (h row hm))
+        rw [hr] at all
+        cases all
+      simp [hi,hr,no]
+    | true =>
+      have yes : ∀ row ∈ required, Hit inside row :=
+        fun row hm => (hit_iff inside row).mp (List.all_eq_true.mp hr row hm)
+      have pairsCorrect : pairs.any (badPair inside) = false ↔
+          ∀ pair ∈ pairs, Hit inside pair.1 → Hit inside pair.2 := by
+        rw [List.any_eq_false]
+        constructor
+        · intro h pair hp hit
+          have hp' := h pair hp
+          unfold badPair at hp'
+          have trigger := (hit_iff inside pair.1).mpr hit
+          rw [trigger] at hp'
+          have response : inside.any pair.2 = true := by
+            cases hh : inside.any pair.2
+            · simp [hh] at hp'
+            · rfl
+          exact (hit_iff inside pair.2).mp response
+        · intro h pair hp
+          unfold badPair
+          cases ht : inside.any pair.1 with
+          | false => simp
+          | true =>
+            have response := (hit_iff inside pair.2).mpr
+              (h pair hp ((hit_iff inside pair.1).mp ht))
+            simp [response]
+      cases hb : pairs.any (badPair inside) with
+      | false =>
+        have ok := pairsCorrect.mp hb
+        simp [hi,hr,hb,ne,yes,ok]
+      | true =>
+        have no : ¬ ∀ pair ∈ pairs, Hit inside pair.1 → Hit inside pair.2 := by
+          intro h
+          have contra := pairsCorrect.mpr h
+          rw [hb] at contra
+          cases contra
+        simp [hi,hr,hb,no,ne,yes]
+
+/-- A component containing the recurrent support of a fair run cannot be
+skipped for an empty inside list or failing required row. It may be cut
+if nonrecurrent triggering edges remain; that distinction is crucial. -/
+theorem support_not_skipped {g : CSR} (r : Run g) (required : List Row)
+    (pairs : List (Row × Row)) (fair : AcceptRun r required pairs)
+    (inside : List Nat) (support : ∀ e, Recurring r.edge e → e ∈ inside) :
+    classify inside required pairs ≠ .skip := by
+  obtain ⟨n,hn⟩ := finite_cutoff r.edge g.edges
+  have hit := support _ (hn n (Nat.le_refl _) (r.legal n).2.1)
+  have nonempty : inside.isEmpty = false := by
+    cases inside with
+    | nil => simp at hit
+    | cons x xs => rfl
+  have all : required.all (fun row => inside.any row) = true := by
+    apply List.all_eq_true.mpr
+    intro row hm
+    obtain ⟨e,he,hr⟩ := (row_recurrence r.edge g.edges
+      (fun i => (r.legal i).2.1) row).mp (fair.1 row hm)
+    exact (hit_iff inside row).mpr ⟨e,support e he,hr⟩
+  cases hb : pairs.any (badPair inside) <;> simp [classify,nonempty,all,hb]
+
+/-- Prune every trigger whose response is absent from the *captured* list,
+in pair order. This is the mask update in the source inner Streett loop. -/
+def prunePairs (inside : List Nat) : Row → List (Row × Row) → Row
+  | live, [] => live
+  | live, p :: ps =>
+    prunePairs inside (if badPair inside p then prune live inside p.1 else live) ps
+
+theorem prunePairs_subset (inside : List Nat) (pairs : List (Row × Row))
+    (live : Row) (e : Nat) (h : prunePairs inside live pairs e = true) :
+    live e = true := by
+  induction pairs generalizing live with
+  | nil => exact h
+  | cons p ps ih =>
+    have step := ih (if badPair inside p then prune live inside p.1 else live) h
+    cases hb : badPair inside p with
+    | false => simpa [hb] using step
+    | true => exact prune_subset live inside p.1 e (by simpa [hb] using step)
+
+/-- The per-component scan preserves each recurrent edge even if earlier
+pairs already pruned others. Keep the entry mask and captured list frozen. -/
+theorem prunePairs_preserves {g : CSR} (shape : Shape g) (r : Run g)
+    (entry live : Row) (p : FrozenPartition g entry) (c : Nat) (inside : List Nat)
+    (captured : ∀ e, e ∈ inside ↔ Internal g entry p.label c e)
+    (hentry : ∀ e, Recurring r.edge e → entry e = true)
+    (hlive : ∀ e, Recurring r.edge e → live e = true)
+    (pairs : List (Row × Row))
+    (fair : ∀ q ∈ pairs, InfOften (fun i => q.1 (r.edge i) = true) →
+      InfOften (fun i => q.2 (r.edge i) = true)) :
+    ∀ e, Recurring r.edge e → prunePairs inside live pairs e = true := by
+  induction pairs generalizing live with
+  | nil => exact hlive
+  | cons q qs ih =>
+    have rest : ∀ t ∈ qs, InfOften (fun i => t.1 (r.edge i) = true) →
+        InfOften (fun i => t.2 (r.edge i) = true) :=
+      fun t ht => fair t (List.mem_cons.mpr (Or.inr ht))
+    have first : ∀ e, Recurring r.edge e →
+        (if badPair inside q then prune live inside q.1 else live) e = true := by
+      intro e he
+      cases hq : badPair inside q with
+      | false => simpa [hq] using hlive e he
+      | true =>
+        have no : inside.any q.2 = false := by
+          unfold badPair at hq
+          rw [Bool.and_eq_true] at hq
+          cases hr : inside.any q.2
+          · rfl
+          · simp [hr] at hq
+        have absent : ∀ x ∈ inside, q.2 x = false := by
+          rw [List.any_eq_false] at no
+          intro x hx
+          have nn := no x hx
+          cases hh : q.2 x
+          · rfl
+          · exact False.elim (nn hh)
+        have result := prune_preserves shape r entry live p c inside captured
+          hentry hlive q.1 q.2 (fair q (by simp)) absent e he
+        simpa [hq] using result
+    exact ih (if badPair inside q then prune live inside q.1 else live)
+      first rest
+
+/-- Conditional stable-negative theorem: if the actual SCC enumeration
+supplies complete internal rows and every component is skipped, no fair
+path whose support was preserved can exist. The outer search proof must
+discharge these hypotheses from its actual stable, nonaccepting branch. -/
+theorem stable_negative {g : CSR} (entry : Row) (p : FrozenPartition g entry)
+    (rows : Nat → List Nat)
+    (captured : ∀ c e, e ∈ rows c ↔ Internal g entry p.label c e)
+    (required : List Row) (pairs : List (Row × Row))
+    (allSkipped : ∀ c, classify (rows c) required pairs = .skip)
+    (r : Run g) (preserved : ∀ e, Recurring r.edge e → entry e = true) :
+    ¬ AcceptRun r required pairs := by
+  intro fair
+  obtain ⟨c,hc⟩ := support_component r entry p preserved
+  have mem : ∀ e, Recurring r.edge e → e ∈ rows c :=
+    fun e he => (captured c e).mpr (hc e he)
+  exact support_not_skipped r required pairs fair (rows c) mem (allSkipped c)
+
+#print axioms classify_accept
+#print axioms support_not_skipped
+#print axioms prunePairs_subset
+#print axioms prunePairs_preserves
+#print axioms stable_negative
 #print axioms finite_cutoff
 #print axioms row_recurrence
 #print axioms weak_row_stream
