@@ -1,4 +1,5 @@
 import Temporal
+import Fair
 
 /-!
 Raw LTL query validation and semantic tableau completeness on arbitrary
@@ -2560,6 +2561,96 @@ theorem no_fairness_nonvacuous (b : RealInput) (tlc : Bool) (input : InputOK b)
     (completed_has_edge b tlc)
   exact ⟨s, e, h, by simp [fairRun], w⟩
 
+/-! Transition to the actual SanguineFair CSR and its Legal predicate.
+The pinned Product.lean ProdOk and explore_loop_spec likewise maintain
+a final offset and bounded targets. Rows here materialize the exact
+completed edge ID and acceptance word alongside every target. -/
+
+def storedAt (base : LabeledBase) (nodes : List RawNode) (q : List Vertex) (e : Nat) :=
+  ((rowsOf base nodes q).flatten[e]?).getD (⟨0, 0, 0⟩ : StoredEdge)
+
+def fairCSR (base : LabeledBase) (nodes : List RawNode) (q : List Vertex) (roots : Nat) :
+    SanguineFair.CSR where
+  vertices := q.length
+  edges := (rowsOf base nodes q).flatten.length
+  roots := roots
+  offsets := rowOffset (rowsOf base nodes q)
+  targets := fun e => (storedAt base nodes q e).target
+
+theorem fairCSR_shape (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (roots : Nat) (bound : roots ≤ q.length) (closed : Closed base nodes q) :
+    SanguineFair.Shape (fairCSR base nodes q roots) := by
+  refine ⟨bound, ?_, ?_, ?_, ?_⟩
+  · simp [fairCSR, rowOffset]
+  · have eq : (rowsOf base nodes q).length = q.length := by simp [rowsOf]
+    simpa [eq, fairCSR] using offset_end (rowsOf base nodes q)
+  · intro i hi
+    change i < q.length at hi
+    have get : q[i]? = some q[i] := List.getElem?_eq_some_iff.mpr ⟨hi, rfl⟩
+    change rowOffset (rowsOf base nodes q) i ≤ rowOffset (rowsOf base nodes q) (i+1)
+    rw [offset_step _ _ _ (rowsOf_exact base nodes q i q[i] get)]
+    exact Nat.le_add_right _ _
+  · intro e he
+    change e < (rowsOf base nodes q).flatten.length at he
+    have mem : storedAt base nodes q e ∈ (rowsOf base nodes q).flatten := by
+      rw [storedAt, List.getElem?_eq_getElem he]
+      exact List.getElem_mem he
+    obtain ⟨row, rowMem, edgeMem⟩ := List.mem_flatten.mp mem
+    obtain ⟨v, hv, rfl⟩ := List.mem_map.mp rowMem
+    obtain ⟨t, ht, eq⟩ := List.mem_map.mp edgeMem
+    change (storedAt base nodes q e).target < q.length
+    rw [← eq]
+    exact (List.getElem?_eq_some_iff.mp (stored_target_exact _ _ _ closed _ hv t ht)).choose
+
+theorem legal_storage_iff (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (roots i : Nat) (hi : i < q.length) (edge : StoredEdge) :
+    InCSR base nodes q i edge ↔
+      ∃ e, SanguineFair.Legal (fairCSR base nodes q roots) i e ∧
+        storedAt base nodes q e = edge := by
+  constructor
+  · rintro ⟨e, lo, high, get⟩
+    exact ⟨e, ⟨hi, (List.getElem?_eq_some_iff.mp get).choose, lo, high⟩,
+      by rw [storedAt, get]; rfl⟩
+  · rintro ⟨e, ⟨_, he, lo, high⟩, rfl⟩
+    refine ⟨e, lo, high, ?_⟩
+    change e < (rowsOf base nodes q).flatten.length at he
+    rw [storedAt, List.getElem?_eq_getElem he]
+    rfl
+
+
+def SlotWalk (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (roots r : Nat) (ids slots : Nat → Nat) : Prop :=
+  ids 0 = r ∧ ∀ t, SanguineFair.Legal (fairCSR base nodes q roots) (ids t) (slots t) ∧
+    (fairCSR base nodes q roots).targets (slots t) = ids (t+1)
+
+theorem slots_iff_native (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (roots r : Nat) (ids : Nat → Nat) (edges : Nat → StoredEdge) :
+    NativeWalk base nodes q r ids edges ↔
+      ∃ slots, SlotWalk base nodes q roots r ids slots ∧
+        ∀ t, storedAt base nodes q (slots t) = edges t := by
+  constructor
+  · intro walk
+    have pick (t : Nat) : ∃ e, SanguineFair.Legal (fairCSR base nodes q roots) (ids t) e ∧
+        storedAt base nodes q e = edges t := by
+      have bound : ids t < q.length := by
+        apply Nat.lt_of_not_ge
+        intro h
+        have le : (rowsOf base nodes q).length ≤ ids t := by simpa [rowsOf] using h
+        obtain ⟨e, low, high, _⟩ := (walk.2 t).1
+        rw [rowOffset, List.take_of_length_le le] at low
+        rw [rowOffset, List.take_of_length_le (Nat.le.step le)] at high
+        exact Nat.not_lt_of_ge low high
+      exact (legal_storage_iff _ _ _ roots _ bound _).mp (walk.2 t).1
+    refine ⟨fun t => (pick t).choose, ⟨walk.1, fun t => ⟨(pick t).choose_spec.1, ?_⟩⟩,
+      fun t => (pick t).choose_spec.2⟩
+    exact (congrArg StoredEdge.target (pick t).choose_spec.2).trans (walk.2 t).2
+  · rintro ⟨slots, walk, eq⟩
+    refine ⟨walk.1, fun t => ⟨?_, ?_⟩⟩
+    · exact (legal_storage_iff _ _ _ roots _ (walk.2 t).1.1 _).mpr
+        ⟨slots t, (walk.2 t).1, eq t⟩
+    · rw [← eq t]
+      exact (walk.2 t).2
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -2703,5 +2794,8 @@ theorem no_fairness_nonvacuous (b : RealInput) (tlc : Bool) (input : InputOK b)
 #print axioms completed_has_edge
 #print axioms base_path_exists
 #print axioms no_fairness_nonvacuous
+#print axioms fairCSR_shape
+#print axioms legal_storage_iff
+#print axioms slots_iff_native
 
 end SanguineLTL
