@@ -2846,4 +2846,91 @@ theorem roots_at_front [DecidableEq S] {m : Callbacks S A} {lim : Limits}
 
 #print axioms seed_order
 #print axioms roots_at_front
+
+/-- Bounds are required for successful native storage. In particular the
+offset array includes its sentinel, so merely bounding states is too weak.
+Native allocation success is external to this mathematical model. -/
+def Fits64 (n : Nat) : Prop := n < 18446744073709551616
+
+structure StorageFits (m : Callbacks S A) (b : AdmissionBuffer S A) : Prop where
+  statesOffset : Fits64 (b.states.length+1)
+  edges : Fits64 b.edges.targets.length
+  initials : Fits64 m.initial.length
+  callbacks : ∀ s ∈ b.states, Fits64 (m.actions s).length
+
+theorem word_readback (n : Nat) (hn : Fits64 n) : (UInt64.ofNat n).toNat = n := by
+  change n % 18446744073709551616 = n
+  exact Nat.mod_eq_of_lt hn
+
+theorem parent_rank_index (es : List ParentEntry) (roots : Nat)
+    (h : ParentOK roots es) (i : Nat) (e : ParentEntry) (he : at? es i = some e) :
+    e.rank ≤ i := by
+  induction i using Nat.strongRecOn generalizing e with
+  | ind i ih =>
+    have localRank := h i e he
+    by_cases hr : i < roots
+    · rw [ite_eq_left hr] at localRank
+      rw [localRank.2]
+      exact Nat.zero_le _
+    · rw [ite_eq_right hr] at localRank
+      obtain ⟨earlier,p,hp,rank⟩ := localRank
+      have hbound := ih e.parent earlier p hp
+      omega
+
+theorem stored_index_bounds [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {b : AdmissionBuffer S A} {ok : Bool} (r : Returned m lim ok b)
+    (storage : StorageFits m b) (i : Nat) (e : ParentEntry)
+    (he : at? b.entries i = some e) :
+    Fits64 i ∧ Fits64 (i+1) ∧ Fits64 e.parent ∧ Fits64 e.rank ∧ Fits64 (e.rank+1) ∧
+    (rootCount m lim ≤ i → Fits64 e.incoming ∧ Fits64 (e.incoming+1) ∧
+      Fits64 e.slot ∧ Fits64 (e.slot+1)) := by
+  have facts := return_facts r
+  have hi := at_some_lt _ _ _ he
+  rw [← facts.align] at hi
+  have rank := parent_rank_index _ _ facts.parents i e he
+  have parent := facts.parents i e he
+  have hp : e.parent ≤ i := by
+    split at parent
+    · exact Nat.le_of_eq parent.1
+    · exact Nat.le_of_lt parent.1
+  have hs := storage.statesOffset
+  unfold Fits64 at hs ⊢
+  refine ⟨by omega,by omega,by omega,by omega,by omega,?_⟩
+  intro nonroot
+  have get : at? b.states i = some b.states[i] := by
+    rw [at_option,List.getElem?_eq_getElem hi]
+  obtain ⟨p,a,hp',ht,_,_,hslot,_⟩ := facts.linked i _ e nonroot get he
+  have incoming := at_some_lt _ _ _ ht
+  have slot := at_some_lt _ _ _ hslot
+  have edgeBound := storage.edges
+  have actionBound := storage.callbacks p (at_member hp')
+  unfold Fits64 at edgeBound actionBound
+  exact ⟨by omega,by omega,by omega,by omega⟩
+
+def checkedPath (b : AdmissionBuffer S A) (r i : Nat) : List Nat :=
+  if b.states.length ≤ i ∨ b.entries.length ≤ i then []
+  else (parentPath b.entries r (i+1) i).getD []
+
+theorem invalid_path (b : AdmissionBuffer S A) (r i : Nat)
+    (h : b.states.length ≤ i ∨ b.entries.length ≤ i) : checkedPath b r i = [] := by
+  simp [checkedPath,h]
+
+theorem valid_path_replays [DecidableEq S] [DecidableEq A] {m : Callbacks S A}
+    {lim : Limits} {b : AdmissionBuffer S A} {ok : Bool} (r : Returned m lim ok b)
+    (i : Nat) (s : S) (hs : at? b.states i = some s) :
+    let path := checkedPath b (rootCount m lim) i
+    replayIds m b path = true ∧ Minimal m s (path.length-1) := by
+  obtain ⟨path,d,hp,replay,hl,minimal⟩ := returned_replay r i s hs
+  have hi := at_some_lt _ _ _ hs
+  have align := (return_facts r).align
+  have valid : ¬ (b.states.length ≤ i ∨ b.entries.length ≤ i) := by omega
+  have eq : checkedPath b (rootCount m lim) i = path := by
+    simp [checkedPath,valid,hp]
+  simpa [eq,hl,replay] using minimal
+
+#print axioms word_readback
+#print axioms parent_rank_index
+#print axioms stored_index_bounds
+#print axioms invalid_path
+#print axioms valid_path_replays
 end SanguineGraphRefine
