@@ -1,0 +1,1782 @@
+[
+  {
+    "name": "raft",
+    "fault": false,
+    "states": 60,
+    "transitions": 960,
+    "depth": 12,
+    "earliest": null,
+    "expected": "safe_through",
+    "query": "G safe",
+    "sha256": "41afadd59f91c705b52ae0aa566e05cbff98297d4ab216fcb7fa075919500bec",
+    "bfs": {
+      "median_ns": 27225448,
+      "unknown": 0,
+      "backend": [
+        "bfs",
+        "bfs",
+        "bfs",
+        "bfs"
+      ]
+    },
+    "manyan": {
+      "median_ns": 238802976,
+      "unknown": 0,
+      "backend": [
+        "manyan",
+        "manyan",
+        "manyan",
+        "manyan"
+      ]
+    },
+    "z3": {
+      "median_ns": 359187782,
+      "unknown": 0,
+      "backend": [
+        "z3",
+        "z3",
+        "z3",
+        "z3"
+      ]
+    },
+    "auto": {
+      "median_ns": 240150479,
+      "unknown": 0,
+      "backend": [
+        "manyan",
+        "manyan",
+        "manyan",
+        "manyan"
+      ]
+    },
+    "raw": {
+      "bfs": [
+        {
+          "ns": 32496774,
+          "warmup": true,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "bfs",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 60,
+              "transitions": 960,
+              "status": "safe_through",
+              "elapsed_ms": 20.040205999990235
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 27225448,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "bfs",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 60,
+              "transitions": 960,
+              "status": "safe_through",
+              "elapsed_ms": 15.226045000005684
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 27819653,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "bfs",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 60,
+              "transitions": 960,
+              "status": "safe_through",
+              "elapsed_ms": 16.739938999990045
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 27015577,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "bfs",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 60,
+              "transitions": 960,
+              "status": "safe_through",
+              "elapsed_ms": 15.224657999993951
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ],
+      "manyan": [
+        {
+          "ns": 238862723,
+          "warmup": true,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 225.35960000000443
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 233628093,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 222.48008000001107
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 260579127,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 248.55993100000262
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 238802976,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 227.39242400000137
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ],
+      "z3": [
+        {
+          "ns": 360656275,
+          "warmup": true,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "z3",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "safe_through",
+              "elapsed_ms": 348.20281000000364
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 364475690,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "z3",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "safe_through",
+              "elapsed_ms": 353.1472610000037
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 359187782,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "z3",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "safe_through",
+              "elapsed_ms": 347.8703509999974
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 355595538,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "z3",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "safe_through",
+              "elapsed_ms": 344.1168029999915
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ],
+      "auto": [
+        {
+          "ns": 240456993,
+          "warmup": true,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 16,
+              "transitions": 80,
+              "status": "no witness",
+              "elapsed_ms": 1.2893389999959481
+            },
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 227.51524600001005
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 240150479,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 16,
+              "transitions": 80,
+              "status": "no witness",
+              "elapsed_ms": 1.276036999996677
+            },
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 227.39572200001135
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 241380263,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 16,
+              "transitions": 80,
+              "status": "no witness",
+              "elapsed_ms": 1.3172150000002603
+            },
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 229.08181100000036
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 240113513,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 16,
+              "transitions": 80,
+              "status": "no witness",
+              "elapsed_ms": 1.2772959999978184
+            },
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 227.1994640000088
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ]
+    }
+  },
+  {
+    "name": "raft",
+    "fault": true,
+    "states": 96,
+    "transitions": 1536,
+    "depth": 12,
+    "earliest": 6,
+    "expected": "violation",
+    "query": "G safe",
+    "sha256": "41afadd59f91c705b52ae0aa566e05cbff98297d4ab216fcb7fa075919500bec",
+    "bfs": {
+      "median_ns": 19804807,
+      "unknown": 0,
+      "backend": [
+        "bfs",
+        "bfs",
+        "bfs",
+        "bfs"
+      ]
+    },
+    "manyan": {
+      "median_ns": 29877595,
+      "unknown": 0,
+      "backend": [
+        "manyan",
+        "manyan",
+        "manyan",
+        "manyan"
+      ]
+    },
+    "z3": {
+      "median_ns": 447035610,
+      "unknown": 0,
+      "backend": [
+        "z3",
+        "z3",
+        "z3",
+        "z3"
+      ]
+    },
+    "auto": {
+      "median_ns": 30449731,
+      "unknown": 0,
+      "backend": [
+        "manyan",
+        "manyan",
+        "manyan",
+        "manyan"
+      ]
+    },
+    "raw": {
+      "bfs": [
+        {
+          "ns": 22130253,
+          "warmup": true,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "bfs",
+          "inputs": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 25,
+              "transitions": 262,
+              "status": "violation",
+              "elapsed_ms": 8.400097000006213
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 19924582,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "bfs",
+          "inputs": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 25,
+              "transitions": 262,
+              "status": "violation",
+              "elapsed_ms": 7.981837000002656
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 19639986,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "bfs",
+          "inputs": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 25,
+              "transitions": 262,
+              "status": "violation",
+              "elapsed_ms": 7.895554999990395
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 19804807,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "bfs",
+          "inputs": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 25,
+              "transitions": 262,
+              "status": "violation",
+              "elapsed_ms": 7.8749029999869435
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ],
+      "manyan": [
+        {
+          "ns": 40683043,
+          "warmup": true,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [
+            1,
+            0,
+            3,
+            5,
+            2,
+            4
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 27.15327700001069
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 30167460,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [
+            1,
+            0,
+            3,
+            5,
+            2,
+            4
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 18.293506000006232
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 29877595,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [
+            1,
+            0,
+            3,
+            5,
+            2,
+            4
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 18.485434999988115
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 29774948,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [
+            1,
+            0,
+            3,
+            5,
+            2,
+            4
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 18.775550999990287
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ],
+      "z3": [
+        {
+          "ns": 441141104,
+          "warmup": true,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "z3",
+          "inputs": [
+            1,
+            3,
+            5,
+            12,
+            0,
+            7,
+            13,
+            8,
+            2,
+            8,
+            0,
+            4
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "violation",
+              "elapsed_ms": 428.13392400000794
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 447035610,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "z3",
+          "inputs": [
+            1,
+            3,
+            5,
+            12,
+            0,
+            7,
+            13,
+            8,
+            2,
+            8,
+            0,
+            4
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "violation",
+              "elapsed_ms": 435.28628800000035
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 442727732,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "z3",
+          "inputs": [
+            1,
+            3,
+            5,
+            12,
+            0,
+            7,
+            13,
+            8,
+            2,
+            8,
+            0,
+            4
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "violation",
+              "elapsed_ms": 431.1099219999903
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 469375844,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "z3",
+          "inputs": [
+            1,
+            3,
+            5,
+            12,
+            0,
+            7,
+            13,
+            8,
+            2,
+            8,
+            0,
+            4
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "violation",
+              "elapsed_ms": 457.9010900000071
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ],
+      "auto": [
+        {
+          "ns": 30867641,
+          "warmup": true,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [
+            1,
+            0,
+            3,
+            5,
+            2,
+            4
+          ],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 16,
+              "transitions": 80,
+              "status": "no witness",
+              "elapsed_ms": 1.2970080000087592
+            },
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 18.47111399999335
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 31217284,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [
+            1,
+            0,
+            3,
+            5,
+            2,
+            4
+          ],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 16,
+              "transitions": 80,
+              "status": "no witness",
+              "elapsed_ms": 1.1621459999986428
+            },
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 18.649593999995773
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 30449731,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [
+            1,
+            0,
+            3,
+            5,
+            2,
+            4
+          ],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 16,
+              "transitions": 80,
+              "status": "no witness",
+              "elapsed_ms": 1.2497470000027988
+            },
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 18.15616000000375
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 29847221,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 12,
+          "backend": "manyan",
+          "inputs": [
+            1,
+            0,
+            3,
+            5,
+            2,
+            4
+          ],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 16,
+              "transitions": 80,
+              "status": "no witness",
+              "elapsed_ms": 1.1075339999990774
+            },
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 17.2868940000086
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ]
+    }
+  },
+  {
+    "name": "malachite",
+    "fault": false,
+    "states": 113,
+    "transitions": 333,
+    "depth": 15,
+    "earliest": null,
+    "expected": "safe_through",
+    "query": "G safe",
+    "sha256": "5c6924048890712535de5391298990cf4b3d4439887ecc28a4420b4eb925d46f",
+    "bfs": {
+      "median_ns": 57111067,
+      "unknown": 0,
+      "backend": [
+        "bfs",
+        "bfs",
+        "bfs",
+        "bfs"
+      ]
+    },
+    "manyan": {
+      "median_ns": 83951118,
+      "unknown": 0,
+      "backend": [
+        "manyan",
+        "manyan",
+        "manyan",
+        "manyan"
+      ]
+    },
+    "z3": {
+      "median_ns": 278305689,
+      "unknown": 0,
+      "backend": [
+        "z3",
+        "z3",
+        "z3",
+        "z3"
+      ]
+    },
+    "auto": {
+      "median_ns": 88414872,
+      "unknown": 0,
+      "backend": [
+        "manyan",
+        "manyan",
+        "manyan",
+        "manyan"
+      ]
+    },
+    "raw": {
+      "bfs": [
+        {
+          "ns": 51664384,
+          "warmup": true,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "bfs",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 113,
+              "transitions": 333,
+              "status": "safe_through",
+              "elapsed_ms": 24.494418000003293
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 55988603,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "bfs",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 113,
+              "transitions": 333,
+              "status": "safe_through",
+              "elapsed_ms": 24.92738200000133
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 61099335,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "bfs",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 113,
+              "transitions": 333,
+              "status": "safe_through",
+              "elapsed_ms": 30.541444999997225
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 57111067,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "bfs",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 113,
+              "transitions": 333,
+              "status": "safe_through",
+              "elapsed_ms": 26.26064899999392
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ],
+      "manyan": [
+        {
+          "ns": 81130171,
+          "warmup": true,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 52.45935499999632
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 79790264,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 51.65542099999243
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 91728003,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 55.33307700000023
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 83951118,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 53.40445000000216
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ],
+      "z3": [
+        {
+          "ns": 273048289,
+          "warmup": true,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "z3",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "safe_through",
+              "elapsed_ms": 244.27285900000584
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 268541214,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "z3",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "safe_through",
+              "elapsed_ms": 239.05047099999877
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 278305689,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "z3",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "safe_through",
+              "elapsed_ms": 250.95129199999633
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 282943971,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "z3",
+          "inputs": [],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "safe_through",
+              "elapsed_ms": 255.06521600000553
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ],
+      "auto": [
+        {
+          "ns": 82248749,
+          "warmup": true,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 15,
+              "transitions": 27,
+              "status": "no witness",
+              "elapsed_ms": 1.8463709999991806
+            },
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 52.201225999993994
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 88414872,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 15,
+              "transitions": 27,
+              "status": "no witness",
+              "elapsed_ms": 1.696563999999512
+            },
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 60.28672800000834
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 80687349,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 15,
+              "transitions": 27,
+              "status": "no witness",
+              "elapsed_ms": 1.6388049999989107
+            },
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 50.66193300000066
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 89049319,
+          "warmup": false,
+          "verdict": "safe_through",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 15,
+              "transitions": 27,
+              "status": "no witness",
+              "elapsed_ms": 1.9513369999941688
+            },
+            {
+              "backend": "manyan",
+              "status": "safe_through",
+              "elapsed_ms": 53.141475999993304
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ]
+    }
+  },
+  {
+    "name": "malachite",
+    "fault": true,
+    "states": 113,
+    "transitions": 333,
+    "depth": 15,
+    "earliest": 5,
+    "expected": "violation",
+    "query": "G safe",
+    "sha256": "5c6924048890712535de5391298990cf4b3d4439887ecc28a4420b4eb925d46f",
+    "bfs": {
+      "median_ns": 39398380,
+      "unknown": 0,
+      "backend": [
+        "bfs",
+        "bfs",
+        "bfs",
+        "bfs"
+      ]
+    },
+    "manyan": {
+      "median_ns": 58383766,
+      "unknown": 0,
+      "backend": [
+        "manyan",
+        "manyan",
+        "manyan",
+        "manyan"
+      ]
+    },
+    "z3": {
+      "median_ns": 478600931,
+      "unknown": 0,
+      "backend": [
+        "z3",
+        "z3",
+        "z3",
+        "z3"
+      ]
+    },
+    "auto": {
+      "median_ns": 55422232,
+      "unknown": 0,
+      "backend": [
+        "manyan",
+        "manyan",
+        "manyan",
+        "manyan"
+      ]
+    },
+    "raw": {
+      "bfs": [
+        {
+          "ns": 41761735,
+          "warmup": true,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "bfs",
+          "inputs": [
+            0,
+            1,
+            2,
+            0,
+            0
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 16,
+              "transitions": 28,
+              "status": "violation",
+              "elapsed_ms": 11.742765000008148
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 39398380,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "bfs",
+          "inputs": [
+            0,
+            1,
+            2,
+            0,
+            0
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 16,
+              "transitions": 28,
+              "status": "violation",
+              "elapsed_ms": 10.479305000018257
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 38305370,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "bfs",
+          "inputs": [
+            0,
+            1,
+            2,
+            0,
+            0
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 16,
+              "transitions": 28,
+              "status": "violation",
+              "elapsed_ms": 11.057447000013099
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 42817531,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "bfs",
+          "inputs": [
+            0,
+            1,
+            2,
+            0,
+            0
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "bfs",
+              "states": 16,
+              "transitions": 28,
+              "status": "violation",
+              "elapsed_ms": 12.044557999985273
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ],
+      "manyan": [
+        {
+          "ns": 56712439,
+          "warmup": true,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [
+            0,
+            1,
+            2,
+            1,
+            1
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 27.932030000002328
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 61617930,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [
+            0,
+            1,
+            2,
+            1,
+            1
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 29.790648000002307
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 54998328,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [
+            0,
+            1,
+            2,
+            1,
+            1
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 26.84292800000776
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 58383766,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [
+            0,
+            1,
+            2,
+            1,
+            1
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 27.93218100001127
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ],
+      "z3": [
+        {
+          "ns": 488916538,
+          "warmup": true,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "z3",
+          "inputs": [
+            1,
+            2,
+            1,
+            2,
+            0,
+            1,
+            1
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "violation",
+              "elapsed_ms": 461.0670360000029
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 488506868,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "z3",
+          "inputs": [
+            1,
+            2,
+            1,
+            2,
+            0,
+            1,
+            1
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "violation",
+              "elapsed_ms": 458.2889179999938
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 478600931,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "z3",
+          "inputs": [
+            1,
+            2,
+            1,
+            2,
+            0,
+            1,
+            1
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "violation",
+              "elapsed_ms": 450.2225150000072
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 464223873,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "z3",
+          "inputs": [
+            1,
+            2,
+            1,
+            2,
+            0,
+            1,
+            1
+          ],
+          "reason": "requested",
+          "attempts": [
+            {
+              "backend": "z3",
+              "status": "violation",
+              "elapsed_ms": 435.8033149999869
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ],
+      "auto": [
+        {
+          "ns": 61392430,
+          "warmup": true,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [
+            0,
+            1,
+            2,
+            1,
+            1
+          ],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 15,
+              "transitions": 27,
+              "status": "no witness",
+              "elapsed_ms": 1.491971999996622
+            },
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 29.728443999999854
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 55422232,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [
+            0,
+            1,
+            2,
+            1,
+            1
+          ],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 15,
+              "transitions": 27,
+              "status": "no witness",
+              "elapsed_ms": 1.2516390000030242
+            },
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 27.03312999999241
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 58453992,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [
+            0,
+            1,
+            2,
+            1,
+            1
+          ],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 15,
+              "transitions": 27,
+              "status": "no witness",
+              "elapsed_ms": 1.4278350000154205
+            },
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 27.49681399998849
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        },
+        {
+          "ns": 55410430,
+          "warmup": false,
+          "verdict": "violation",
+          "depth": 15,
+          "backend": "manyan",
+          "inputs": [
+            0,
+            1,
+            2,
+            1,
+            1
+          ],
+          "reason": "wide input tree",
+          "attempts": [
+            {
+              "backend": "probe",
+              "states": 15,
+              "transitions": 27,
+              "status": "no witness",
+              "elapsed_ms": 1.3707640000006904
+            },
+            {
+              "backend": "manyan",
+              "status": "violation",
+              "elapsed_ms": 27.22251200000869
+            }
+          ],
+          "plan": "bounded-invariant",
+          "scope": "bounded"
+        }
+      ]
+    }
+  }
+]

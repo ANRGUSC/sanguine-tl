@@ -138,3 +138,86 @@ test "G atom preserves a bad prefix, closes cycles and respects fair paths" {
     let partial = explore(spec, Limits { states: 1 })
     assert ltl(partial, false, q).reason == LtlReason.Partial
 }
+
+test "query planning distinguishes roots, steps, stutter and fairness" {
+    let spec = verify.spec<LtlRequest, u64, u64>(LtlRequest {})
+    let g = explore(spec, Limits {})
+    let queries: Vec<LtlQuery> = [
+        .{ formula: [.Atom(0)], atoms: [[true,false,false]] },
+        .{ formula: [.Atom(0), .F(0), .Not(1)], atoms: [[false,true,false]] },
+        .{ formula: [.Atom(0), .Top, .And { left: 0, right: 1 }, .G(2)], atoms: [[true,true,false]] },
+        .{ formula: [.Step(0), .G(0)], steps: [[true,true,true]] },
+        .{ formula: [.Step(0), .G(0)], steps: [[true,false,true]] },
+        .{ formula: [.Atom(0), .F(0)], atoms: [[false,false,true]], strong: [[false,true,false]] },
+        .{ formula: [.Atom(0), .G(0)], atoms: [[false]] },
+    ]
+    for tlc in [false,true] {
+        for q in queries {
+            let a = ltl(g, tlc, q)
+            let b = ltl_planned(g, tlc, q)
+            assert a.verdict == b.verdict && a.reason == b.reason
+            if b.verdict is .Violated { assert ltl_replay(spec, g, tlc, b) }
+        }
+    }
+    let w = ltl_planned(g, false, queries[4])
+    assert w.prefix[0] == 1
+    let many = explore(verify.spec<LtlRequest, u64, u64>(LtlRequest { many: true }), Limits {})
+    assert ltl_planned(many, false, queries[0]).root == 1
+    let partial = explore(spec, Limits { states: 1 })
+    assert ltl_planned(partial, false, queries[0]).reason == LtlReason.Partial
+}
+
+test "planner chooses a fair extension of a bad prefix and respects budgets" {
+    let spec = verify.spec<LtlRequest, u64, u64>(LtlRequest {})
+    let g = explore(spec, Limits {})
+    // The first successor policy loops on retries forever. It is unfair
+    // under strong completion. A fair violation must retry and then finish.
+    let q = LtlQuery {
+        formula: [.Atom(0), .G(0)], atoms: [[true,false,true]],
+        strong: [[false,true,false]],
+    }
+    let w = ltl_planned(g, false, q)
+    assert w.verdict == Verdict.Violated && ltl_replay(spec, g, false, w)
+    let retried = false
+    let finished = false
+    for e in w.prefix {
+        if e == 0 { retried = true }
+        if e == 1 && retried { finished = true }
+    }
+    assert finished
+    for e in w.cycle { assert e == g.targets.len() }
+    q.max_trials = 1
+    let limited = ltl_planned(g, false, q)
+    assert limited.verdict == Verdict.Inconclusive && limited.reason == LtlReason.Trials
+    q.max_trials = 0
+    q.weak.push([true])
+    let invalid = ltl_planned(g, false, q)
+    assert invalid.verdict == Verdict.Inconclusive && invalid.reason == LtlReason.Invalid
+}
+
+test "planned liveness separates weak and strong fairness under both completions" {
+    let spec = verify.spec<LtlRequest, u64, u64>(LtlRequest {})
+    let g = explore(spec, Limits {})
+    let q = LtlQuery { formula: [.Atom(0), .F(0)], atoms: [[false,false,true]] }
+    assert ltl_planned(g, false, q).verdict == Verdict.Violated
+    q.weak.push([false,true,false])
+    let w = ltl_planned(g, false, q)
+    assert w.verdict == Verdict.Violated && ltl_replay(spec, g, false, w)
+    for e in w.cycle { assert e == 0 || e == 2 }
+    q.strong.push([false,true,false])
+    assert ltl_planned(g, false, q).verdict == Verdict.Verified
+    // TLC can stutter forever at 1 where the completion class is disabled.
+    let t = ltl_planned(g, true, q)
+    assert t.verdict == Verdict.Violated && ltl_replay(spec, g, true, t)
+    for e in t.cycle { assert e == g.targets.len() }
+    q.weak.push([true,true,true])
+    assert ltl_planned(g, true, q).verdict == Verdict.Verified
+}
+
+test "raw fairness relation rejects impossible strong obligation" {
+    // The low-level checker admits arbitrary enabling sets. At the LTL
+    // interface, enabling is derived from real edges and this case cannot
+    // arise on a nonempty complete finite graph.
+    let no_run = fair_cycle(1, [0,1], [0], [], [[true]], [[false]])
+    assert no_run.valid && !no_run.found
+}

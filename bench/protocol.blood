@@ -38,6 +38,28 @@ fn violation(g: sanguine.Graph<u64, u64>, goal: Vec<bool>, w: sanguine.LtlResult
     accepts && pos == start && w.cycle.len() > 0
 }
 
+// Independent query-specific validation after timing and native replay.
+fn refutes(g: sanguine.Graph<u64, u64>, goal: Vec<bool>, w: sanguine.LtlResult, k: u64) -> bool {
+    if k == 4 { return !goal[w.root] }
+    if k == 5 { return violation(g, goal, w, false) }
+    let pos = w.root
+    for e in w.prefix {
+        if k < 3 && !goal[pos] { return true }
+        if e < g.targets.len() {
+            if k == 3 && pos == g.targets[e] { return true }
+            pos = g.targets[e]
+        }
+    }
+    for e in w.cycle {
+        if k < 3 && !goal[pos] { return true }
+        if e < g.targets.len() {
+            if k == 3 && pos == g.targets[e] { return true }
+            pos = g.targets[e]
+        }
+    }
+    false
+}
+
 fn same_rows(g: sanguine.Graph<u64, u64>, m: Table, n: u64) -> bool {
     if !g.complete || g.roots != 1 || g.states.len() != n { return false }
     if g.targets.len() != m.targets.len() { return false }
@@ -75,6 +97,44 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
         if i != fields.len() { return }
         let spec = verify.spec<Table, u64, u64>(move m)
         let args = std.os.args()
+        if args.len() == 1 && args[0] == "plans" {
+            let g = sanguine.explore(spec, sanguine.Limits {})
+            if !same_rows(g, spec.model, n) { return }
+            let even: Vec<bool> = []
+            let odd: Vec<bool> = []
+            let bad: Vec<bool> = []
+            let same: Vec<bool> = []
+            for j in 0u64..n {
+                even.push(goal[j] || j % 2 == 1)
+                odd.push(goal[j] || j % 2 == 0)
+                bad.push(!goal[j])
+            }
+            for change in changes { same.push(!change) }
+            let qs: Vec<sanguine.LtlQuery> = [
+                .{ formula: [.Atom(0), .G(0)], atoms: [goal.clone()], max_trials: 0 },
+                .{ formula: [.Atom(0), .Atom(1), .And { left: 0, right: 1 }, .G(2)], atoms: [move even, move odd], max_trials: 0 },
+                .{ formula: [.Atom(0), .F(0), .Not(1)], atoms: [move bad], max_trials: 0 },
+                .{ formula: [.Step(0), .Not(0), .G(1)], steps: [move same], max_trials: 0 },
+                .{ formula: [.Atom(0)], atoms: [goal.clone()], max_trials: 0 },
+                .{ formula: [.Atom(0), .F(0)], atoms: [goal.clone()], max_trials: 0 },
+            ]
+            for k in 0u64..qs.len() {
+                for rep in 0u64..8u64 {
+                    for slot in 0u64..2u64 {
+                        let plan = (rep + slot) % 2
+                        let start = std.sys.Clock.now()
+                        let r = if plan == 1 { sanguine.ltl_planned(g, false, qs[k]) } else { sanguine.ltl(g, false, qs[k]) }
+                        let ns = std.sys.Clock.now() - start
+                        if r.verdict is .Violated {
+                            if !sanguine.ltl_replay(spec, g, false, r) || !refutes(g, goal, r, k) { return }
+                        } else if r.verdict != sanguine.Verdict.Verified { return }
+                        let ok = if r.verdict is .Verified { 1u64 } else { 0u64 }
+                        std.sys.Stdio.write_out("$k $rep $plan $ns $ok\n")?
+                    }
+                }
+            }
+            return
+        }
         if args.len() == 1 && args[0] == "safety" {
             let atoms: Vec<Vec<bool>> = [goal.clone()]
             let formula: Vec<sanguine.CtlNode> = [.Atom(0), .AG(0)]
