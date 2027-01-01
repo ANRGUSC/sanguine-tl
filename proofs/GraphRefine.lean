@@ -8,7 +8,22 @@ The append operations are normal-return Nat-indexed analogues of the
 Blood Vec operations. Allocation, u64 representability, callbacks and a
 formal source-to-model simulation remain separate obligations.
 
-These are local transition proofs, not yet an end-to-end BFS theorem.
+BfsPrefix and Returned model actual guard, callback and row-commit order.
+finite_complete_graph proves existence of a complete return when the
+nonempty initialized system has finitely many reachable states with all
+limits disabled. return_with_cap provides normal-return existence for
+a positive state limit. complete_rows, partial_rows, returned_shortest,
+returned_replay and changed_replay_sound cover graph and witness semantics.
+
+Closest checked source proofs in ANRGUSC/stateright-tl at
+5b822db061c6e71be3a18e3ead3182fae04a688b, verification/lean/Proofs/:
+Numbering.lean Numbered.ext/all (stable vector IDs), Product.lean
+Covered.mono and explore_loop_spec (inductive processed prefix),
+Replay.lean Walk.facts and follow_loop_spec (endpoint replay),
+Rows.lean atom_row_loop_spec (indexed append) and Roots.lean safe_succ
+(first violating index). The abstract product search does not itself
+prove BFS layer minimality, repeated-slot fidelity or truncation here.
+These use the specific queue, callback and refusal invariants below.
 -/
 namespace SanguineGraphRefine
 
@@ -2610,4 +2625,225 @@ theorem scan_refusal [DecidableEq S] (m : Callbacks S A) (lim : Limits) (s : S)
 #print axioms root_refusal
 #print axioms immediate_refusal
 #print axioms scan_refusal
+
+/-- Partial is justified by an actual failed guard, or by empty model
+initialization. The edge count is that of the final returned prefix.
+The callback at the reported slot is enabled in the original model. -/
+theorem partial_cause [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {b : AdmissionBuffer S A} (r : Returned m lim false b) :
+    m.initial = [] ∨
+    (∃ t ∈ m.initial, t ∉ b.states ∧ lim.states ≠ 0 ∧ lim.states ≤ b.states.length) ∨
+    ∃ head s level slot, at? b.states head = some s ∧
+      Minimal m s level ∧ RowAt m b head false ∧ Refused m lim s level b slot := by
+  cases r with
+  | empty h => exact Or.inl h
+  | rootCut h => exact Or.inr (Or.inl (root_refusal _ _ _ _ h))
+  | @rowCut head boundary level b s c run hs cut =>
+    let lev := rowLevel head boundary level
+    obtain ⟨q,hlt⟩ := queue_prepare (bfs_prefix_facts run) (bfs_queue run)
+      (at_some_lt _ _ _ hs)
+    obtain ⟨e,he,rank,_⟩ := queue_head q hlt hs
+    have minimal := q.minimal head s e hs he
+    rw [rank] at minimal
+    have slots : SlotsAt (m.actions s) 0 (m.actions s) := by
+      intro i a h
+      simpa using h
+    obtain ⟨slot,_,ref⟩ := scan_refusal m lim s head lev (m.actions s) c 0 b slots cut
+    obtain ⟨count,last,_,row⟩ := rows_append (bfs_rows run) (bfs_linked run).1 hs cut
+    have pre := scan_preserves m lim s head lev (m.actions s) 0 b
+    unfold lev at pre
+    rw [cut] at pre
+    have hget : at? c.states head = some s := pre.state _ _ hs
+    have bound := at_some_lt _ _ _ hget
+    have facts := row_facts run hs
+    rw [cut] at facts
+    have p := padded_rows (m:=m) (b:=commitRow c) (head:=head+1) count last
+      bound facts.buffer
+    refine Or.inr (Or.inr ⟨head,s,lev,slot,hget,minimal,p.2.1 head false row,?_⟩)
+    have ht := (padding ((commitRow c).states.length-(head+1)) (commitRow c).edges
+      facts.buffer).2.2.1
+    unfold Refused
+    simp only [padded,ht]
+    exact ref
+
+#print axioms partial_cause
+
+def RankBudget (lim : Limits) (es : List ParentEntry) : Prop :=
+  ∀ i e, at? es i = some e → Bounded lim.depth e.rank
+
+structure AdmissionCaps (lim : Limits) (b : AdmissionBuffer S A) : Prop where
+  states : Bounded lim.states b.states.length
+  edges : Bounded lim.edges b.edges.targets.length
+  depth : RankBudget lim b.entries
+
+theorem not_full_next {limit used : Nat} (h : full limit used = false) :
+    Bounded limit (used+1) := by
+  by_cases hz : limit = 0
+  · exact Or.inl hz
+  · have hn : ¬ limit ≤ used := by simpa [full,hz] using h
+    exact Or.inr (by omega)
+
+theorem scan_caps [DecidableEq S] (m : Callbacks S A) (lim : Limits)
+    (s : S) (head level : Nat) (acts : List A) :
+    ∀ j (b : AdmissionBuffer S A), AdmissionCaps lim b →
+      AdmissionCaps lim (scanSlots m.step lim s head level j acts b).2 := by
+  induction acts with
+  | nil => intro j b h; exact h
+  | cons a rest ih =>
+    intro j b h
+    cases hd : classify lim b.states b.edges.targets.length level (m.step s a) with
+    | skip => simpa [scanSlots,hd] using ih (j+1) b h
+    | cutEdge => simpa [scanSlots,hd] using h
+    | cutNew => simpa [scanSlots,hd] using h
+    | old i =>
+      have he : full lim.edges b.edges.targets.length = false := by
+        cases hx : full lim.edges b.edges.targets.length with
+        | false => rfl
+        | true => cases hs : m.step s a <;> simp [classify,hs,hx] at hd
+      have edge : Bounded lim.edges (addOld b i a j).edges.targets.length := by
+        simpa [addOld,emit] using not_full_next he
+      have next := ih (j+1) (addOld b i a j) ⟨h.states,edge,h.depth⟩
+      simpa [scanSlots,hd] using next
+    | fresh t =>
+      obtain ⟨ht,hf⟩ := fresh_observation _ _ _ _ _ _ hd
+      have hn := (findId_none t b.states).mpr hf
+      have he : full lim.edges b.edges.targets.length = false := by
+        cases hx : full lim.edges b.edges.targets.length with
+        | false => rfl
+        | true => simp [classify,ht,hx] at hd
+      have hs : full lim.states b.states.length = false := by
+        cases hx : full lim.states b.states.length with
+        | false => rfl
+        | true => simp [classify,ht,he,hn,hx] at hd
+      have hl : full lim.depth level = false := by
+        cases hx : full lim.depth level with
+        | false => rfl
+        | true => simp [classify,ht,he,hn,hx] at hd
+      obtain ⟨edge,state,depth⟩ := fresh_rank_bound _ _ _ _ he hs hl
+      have caps : AdmissionCaps lim (addFresh b head level t a j) := by
+        refine ⟨by simpa [addFresh] using state,by simpa [addFresh,emit] using edge,?_⟩
+        intro i e hi
+        have hb := at_some_lt _ _ _ hi
+        simp only [addFresh,List.length_append,List.length_cons,List.length_nil] at hb
+        simp only [addFresh] at hi
+        by_cases old : i < b.entries.length
+        · rw [at_append_left _ _ _ old] at hi
+          exact h.depth _ _ hi
+        · have eq : i = b.entries.length := by omega
+          subst i
+          rw [at_append_new] at hi
+          cases hi
+          exact depth
+      simpa [scanSlots,hd] using ih (j+1) (addFresh b head level t a j) caps
+
+theorem seeded_caps (lim : Limits) (xs : List S) (h : Bounded lim.states xs.length) :
+    AdmissionCaps lim (seeded xs : AdmissionBuffer S A) := by
+  refine ⟨h,Or.inr (Nat.zero_le _),?_⟩
+  intro i e he
+  change at? (rootEntries 0 xs.length) i = some e at he
+  have hi := at_some_lt _ _ _ he
+  rw [rootEntries_length] at hi
+  rw [rootEntries_lookup _ _ _ hi] at he
+  cases he
+  exact Or.inr (Nat.zero_le _)
+
+theorem bfs_caps [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {head boundary level : Nat} {b : AdmissionBuffer S A}
+    (run : BfsPrefix m lim head boundary level b) : AdmissionCaps lim b := by
+  induction run with
+  | @start xs _ hs =>
+    have h := (roots_seed_bounded lim.states m.initial [] (Or.inr (Nat.zero_le _))
+      (by simp)).1
+    rw [hs] at h
+    exact seeded_caps lim xs h
+  | @row head boundary level b s c _ _ hr ih =>
+    have h := scan_caps m lim s head (rowLevel head boundary level) (m.actions s) 0 b ih
+    rw [hr] at h
+    exact ⟨h.states,h.edges,h.depth⟩
+
+theorem padded_caps {b : AdmissionBuffer S A} {lim : Limits}
+    (h : AdmissionCaps lim b) (ok : BufferOK b.edges b.edges.targets.length)
+    (head : Nat) : AdmissionCaps lim (padded head b) := by
+  refine ⟨h.states,?_,h.depth⟩
+  have ht := (padding (b.states.length-head) b.edges ok).2.2.1
+  simp only [padded,ht]
+  exact h.edges
+
+theorem returned_caps [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {b : AdmissionBuffer S A} {ok : Bool} (r : Returned m lim ok b) :
+    AdmissionCaps lim b := by
+  cases r with
+  | empty _ => exact seeded_caps _ [] (Or.inr (Nat.zero_le _))
+  | @rootCut xs hs =>
+    have h := (roots_seed_bounded lim.states m.initial [] (Or.inr (Nat.zero_le _))
+      (by simp)).1
+    rw [hs] at h
+    exact padded_caps (seeded_caps lim xs h) newBuffer_ok _
+  | @rowCut head boundary level b s c run _ hr =>
+    have h := scan_caps m lim s head (rowLevel head boundary level) (m.actions s) 0 b
+      (bfs_caps run)
+    have buf := scanSlots_close_ok m.step lim s head (rowLevel head boundary level)
+      _ 0 (m.actions s) b (bfs_linked run).1 (bfs_queue run).align
+    rw [hr] at h buf
+    exact padded_caps (b:=commitRow c) ⟨h.states,h.edges,h.depth⟩ buf.1 _
+  | done run _ => exact padded_caps (bfs_caps run) (bfs_linked run).1 _
+
+#print axioms not_full_next
+#print axioms scan_caps
+#print axioms seeded_caps
+#print axioms bfs_caps
+#print axioms padded_caps
+#print axioms returned_caps
+
+/-- Ordered list of each value's first occurrence after the already
+admitted prefix. Independent of the state limit and of findId. -/
+def firstOccurrences [DecidableEq S] : List S → List S → List S
+  | [], _ => []
+  | x :: rest, seen =>
+    if x ∈ seen then firstOccurrences rest seen
+    else x :: firstOccurrences rest (seen ++ [x])
+
+theorem seed_order [DecidableEq S] (limit : Nat) (roots : List S) :
+    ∀ xs, let res := seedStates limit roots xs
+          ∃ tail, xs ++ firstOccurrences roots xs = res.2 ++ tail ∧
+            (res.1 = true ↔ tail = []) := by
+  induction roots with
+  | nil => intro xs; exact ⟨[],rfl,by simp [seedStates]⟩
+  | cons x rest ih =>
+    intro xs
+    by_cases hx : x ∈ xs
+    · have hAdmitted := root_duplicate limit xs x hx
+      simpa only [seedStates,hAdmitted,firstOccurrences,ite_eq_left hx] using ih xs
+    · have lookup := (findId_none x xs).mpr hx
+      by_cases fullState : limit ≠ 0 ∧ limit ≤ xs.length
+      · have stop : admitRoot limit xs x = none :=
+          (root_cut_exact limit xs x).mpr ⟨hx,fullState⟩
+        refine ⟨x :: firstOccurrences rest (xs ++ [x]),?_⟩
+        simp [firstOccurrences,hx,seedStates,stop]
+      · have hAdmitted : admitRoot limit xs x = some (xs ++ [x]) := by
+          simp [admitRoot,lookup,fullState]
+        simpa [seedStates,hAdmitted,firstOccurrences,hx,List.append_assoc] using ih (xs ++ [x])
+
+theorem roots_at_front [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {head boundary level : Nat} {b : AdmissionBuffer S A}
+    (run : BfsPrefix m lim head boundary level b) :
+    rootCount m lim = (firstOccurrences m.initial []).length ∧
+    ∀ i, i < rootCount m lim → at? b.states i = at? (firstOccurrences m.initial []) i := by
+  induction run with
+  | @start xs _ hs =>
+    obtain ⟨tail,ordered,finished⟩ := seed_order lim.states m.initial []
+    rw [hs] at ordered finished
+    have hnil := finished.mp rfl
+    have eq : firstOccurrences m.initial [] = xs := by simpa [hnil] using ordered
+    simp [seeded,rootCount,hs,eq]
+  | @row head boundary level b s c prev hs hr ih =>
+    have h := scanSlots_progress m.step lim s head (rowLevel head boundary level)
+      (m.actions s) 0 b
+    rw [hr] at h
+    have bound := (bfs_parents prev).1
+    have align := (bfs_queue prev).align
+    exact ⟨ih.1,fun i hi => (h.keep i (by omega)).trans (ih.2 i hi)⟩
+
+#print axioms seed_order
+#print axioms roots_at_front
 end SanguineGraphRefine
