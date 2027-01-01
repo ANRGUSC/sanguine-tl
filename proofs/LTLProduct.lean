@@ -426,7 +426,9 @@ theorem prefix_stable (atoms steps : Valuation) (nodes : List RawNode)
   | zero => simp
   | succ d ih =>
     have neq : j ≠ k + d := by omega
-    simp only [Nat.add_succ, semanticPrefix, if_neg neq, ih]
+    change semanticPrefix atoms steps nodes ((k + d) + 1) j = _
+    rw [semanticPrefix, ite_eq_right neq]
+    exact ih
 
 def semantic (atoms steps : Valuation) (nodes : List RawNode) : Valuation :=
   fun i => semanticPrefix atoms steps nodes (i + 1) i
@@ -614,6 +616,151 @@ theorem counterexample_rows_iff (atoms steps : Valuation) (nodes : List RawNode)
     exact ⟨semantic atoms steps nodes, fun j t => semantic atoms steps nodes j (t + 1),
       semantic_productRows atoms steps nodes na ne well, hf⟩
 
+/-! Finite layout and mask refinement for core/ltl.blood.
+Stateright-TL (same pinned revision), Letters.lean bit_push and
+plain_nodes_loop_spec justify induction on the processed prefix. Tableau.lean
+dig_set and Accept.lean bit_set_true track updates of vector coordinates.
+No corresponding packed integer representation occurs there. The Blood
+layout needs a separate proof for first occurrence, deduplication, the
+63-bit width guard and bitwise OR. Nat models exact unsigned values below
+2^64, with bounds stated separately. -/
+
+def needId (i : Nat) : RawNode → Option Nat
+  | .next a => some a
+  | .eventually _ | .globally _ | .u _ _ | .r _ _ | .w _ _ => some i
+  | _ => none
+
+theorem needId_spec (i j : Nat) (node : RawNode) :
+    needId i node = some j ↔ Needed i node j := by
+  cases node <;> simp [needId, Needed, eq_comm]
+
+def requested (nodes : List RawNode) : List Nat :=
+  (List.range nodes.length).filterMap fun i => nodes[i]?.bind (needId i)
+
+theorem requested_spec (nodes : List RawNode) (j : Nat) :
+    j ∈ requested nodes ↔ Tracked nodes j := by
+  rw [requested, List.mem_filterMap]
+  constructor
+  · rintro ⟨i, _, h⟩
+    cases hi : nodes[i]? with
+    | none => simp [hi] at h
+    | some node =>
+      exact ⟨i, node, hi, (needId_spec i j node).mp (by simpa [hi] using h)⟩
+  · rintro ⟨i, node, hi, need⟩
+    have lt := (List.getElem?_eq_some_iff.mp hi).choose
+    exact ⟨i, List.mem_range.mpr lt, by simpa [hi] using (needId_spec i j node).mpr need⟩
+
+def assignIds : List Nat → List Nat → List Nat
+  | [], done => done
+  | j :: js, done =>
+    if j ∈ done then assignIds js done else assignIds js (done ++ [j])
+
+theorem assignIds_mem (js done : List Nat) (i : Nat) :
+    i ∈ assignIds js done ↔ i ∈ done ∨ i ∈ js := by
+  induction js generalizing done with
+  | nil => simp [assignIds]
+  | cons j js ih =>
+    rw [assignIds]
+    split
+    · rename_i hj
+      rw [ih, List.mem_cons]
+      by_cases h : i = j
+      · subst i
+        simp [hj]
+      · simp [h]
+    · simp [ih, or_assoc, or_left_comm, or_comm]
+
+theorem assignIds_nodup (js done : List Nat) (nd : done.Nodup) :
+    (assignIds js done).Nodup := by
+  induction js generalizing done with
+  | nil => exact nd
+  | cons j js ih =>
+    rw [assignIds]
+    split
+    · exact ih done nd
+    · rename_i h
+      apply ih
+      refine List.nodup_append.mpr ⟨nd, by simp, ?_⟩
+      intro a ha b hb
+      have hb' : b = j := by simpa using hb
+      subst b
+      intro eq
+      exact h (eq ▸ ha)
+
+def trackedIds (nodes : List RawNode) := assignIds (requested nodes) []
+
+theorem trackedIds_spec (nodes : List RawNode) (j : Nat) :
+    j ∈ trackedIds nodes ↔ Tracked nodes j := by
+  simp [trackedIds, assignIds_mem, requested_spec]
+
+theorem trackedIds_unique (nodes : List RawNode) : (trackedIds nodes).Nodup :=
+  assignIds_nodup _ _ (by simp)
+
+theorem assignIds_grow (js done : List Nat) :
+    done.length ≤ (assignIds js done).length := by
+  induction js generalizing done with
+  | nil => exact Nat.le_refl _
+  | cons j js ih =>
+    rw [assignIds]
+    split
+    · exact ih done
+    · exact Nat.le_trans (by simp) (ih (done ++ [j]))
+
+/-- The guarded layout loop stops on the 64th distinct request.
+It skips duplicate requests even after reaching the width limit. -/
+def boundedIds : List Nat → List Nat → Option (List Nat)
+  | [], done => some done
+  | j :: js, done =>
+    if j ∈ done then boundedIds js done
+    else if done.length = 63 then none
+    else boundedIds js (done ++ [j])
+
+theorem boundedIds_spec (js done : List Nat) (ok : done.length ≤ 63) :
+    boundedIds js done =
+      if (assignIds js done).length ≤ 63 then some (assignIds js done) else none := by
+  induction js generalizing done with
+  | nil => simp [boundedIds, assignIds, ok]
+  | cons j js ih =>
+    rw [boundedIds, assignIds]
+    by_cases seen : j ∈ done
+    · simp only [ite_eq_left seen]
+      exact ih done ok
+    · simp only [ite_eq_right seen]
+      by_cases full : done.length = 63
+      · have grow := assignIds_grow js (done ++ [j])
+        simp only [List.length_append, List.length_singleton] at grow
+        rw [ite_eq_left full, ite_eq_right (by omega)]
+      · rw [ite_eq_right full]
+        apply ih
+        simp only [List.length_append, List.length_singleton]
+        omega
+
+def combinations (nodes : List RawNode) : Nat :=
+  match boundedIds (requested nodes) [] with
+  | none => 0
+  | some ids => 2 ^ ids.length
+
+theorem layout_success_exact (nodes : List RawNode) :
+    combinations nodes ≠ 0 ↔ (trackedIds nodes).length ≤ 63 := by
+  unfold combinations trackedIds
+  rw [boundedIds_spec _ _ (by simp)]
+  split <;> simp [*]
+
+theorem combinations_of_success (nodes : List RawNode) (h : combinations nodes ≠ 0) :
+    combinations nodes = 2 ^ (trackedIds nodes).length := by
+  have ok := (layout_success_exact nodes).mp h
+  unfold combinations
+  rw [boundedIds_spec _ _ (by simp), ite_eq_left ok]
+  rfl
+
+theorem no_overflow_layout (nodes : List RawNode) (h : combinations nodes ≠ 0) :
+    combinations nodes < 2 ^ 64 := by
+  rw [combinations_of_success nodes h]
+  exact Nat.pow_lt_pow_right (by decide) (Nat.lt_succ_of_le ((layout_success_exact nodes).mp h))
+
+example : combinations [.top] = 1 := by decide
+example : combinations [.top, .next 0, .next 0] = 2 := by decide
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -646,5 +793,16 @@ theorem counterexample_rows_iff (atoms steps : Valuation) (nodes : List RawNode)
 #print axioms productRows_tableau
 #print axioms semantic_productRows
 #print axioms counterexample_rows_iff
+#print axioms needId_spec
+#print axioms requested_spec
+#print axioms assignIds_mem
+#print axioms assignIds_nodup
+#print axioms trackedIds_spec
+#print axioms trackedIds_unique
+#print axioms assignIds_grow
+#print axioms boundedIds_spec
+#print axioms layout_success_exact
+#print axioms combinations_of_success
+#print axioms no_overflow_layout
 
 end SanguineLTL
