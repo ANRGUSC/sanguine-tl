@@ -872,4 +872,123 @@ theorem rootEntries_ok (n : Nat) : ParentOK n (rootEntries 0 n) := by
 #print axioms rootEntries_length
 #print axioms rootEntries_lookup
 #print axioms rootEntries_ok
+
+/- Stateright-TL 5b822db, verification/lean/Proofs/Product.lean,
+   Covered.mono, Larger.trans, explore_loop_spec: retain earlier coverage
+   across append, then extend the processed prefix by one row. Here coverage
+   concerns actual action callbacks and admission to a BFS state vector.
+   Cuts allow only the forward provenance implication. -/
+
+def Enabled (step : S → A → Option S) (s : S) (acts : List A) (t : S) : Prop :=
+  ∃ a ∈ acts, step s a = some t
+
+structure RowProgress (step : S → A → Option S) (s : S) (acts : List A)
+    (xs ys : List S) (ok : Bool) : Prop where
+  keep : ∀ i, i < xs.length → at? ys i = at? xs i
+  grow : xs.length ≤ ys.length
+  sound : ∀ t ∈ ys, t ∈ xs ∨ Enabled step s acts t
+  cover : ok = true → ∀ t, Enabled step s acts t → t ∈ ys
+
+theorem RowProgress.stay (step : S → A → Option S) (s : S) (acts : List A)
+    (xs : List S) : RowProgress step s acts xs xs false :=
+  ⟨fun _ _ => rfl, Nat.le_refl _, fun _ h => Or.inl h, by simp⟩
+
+theorem at_option (l : List S) (j : Nat) : at? l j = l[j]? := by
+  induction l generalizing j with
+  | nil => cases j <;> rfl
+  | cons x l ih =>
+    cases j with
+    | zero => rfl
+    | succ j => exact ih j
+
+theorem RowProgress.members {step : S → A → Option S} {s : S} {acts : List A}
+    {xs ys : List S} {ok : Bool} (h : RowProgress step s acts xs ys ok)
+    (t : S) (ht : t ∈ xs) : t ∈ ys := by
+  obtain ⟨i,hi,hi'⟩ := List.mem_iff_getElem.mp ht
+  have eq := h.keep i hi
+  rw [at_option, at_option, List.getElem?_eq_getElem hi, hi'] at eq
+  exact List.mem_of_getElem? eq
+
+theorem RowProgress.cons {step : S → A → Option S} {s : S} {a : A} {acts : List A}
+    {xs zs ys : List S} {ok : Bool}
+    (h : RowProgress step s acts zs ys ok)
+    (pre : ∀ i, i < xs.length → at? zs i = at? xs i)
+    (size : xs.length ≤ zs.length)
+    (trace : ∀ t ∈ zs, t ∈ xs ∨ step s a = some t)
+    (seen : ∀ t, step s a = some t → t ∈ zs) :
+    RowProgress step s (a :: acts) xs ys ok := by
+  refine ⟨fun i hi => (h.keep i (Nat.lt_of_lt_of_le hi size)).trans (pre i hi),
+    Nat.le_trans size h.grow, ?_, ?_⟩
+  · intro t ht
+    rcases h.sound t ht with hz | ⟨b,hb,he⟩
+    · rcases trace t hz with hx | he
+      · exact Or.inl hx
+      · exact Or.inr ⟨a,List.mem_cons_self,he⟩
+    · exact Or.inr ⟨b,List.mem_cons_of_mem _ hb,he⟩
+  · intro ho t he
+    obtain ⟨b,hb,hs⟩ := he
+    rcases List.mem_cons.mp hb with rfl | hr
+    · exact h.members t (seen t hs)
+    · exact h.cover ho t ⟨b,hr,hs⟩
+
+theorem scanSlots_progress [DecidableEq S] (step : S → A → Option S) (lim : Limits)
+    (s : S) (head level : Nat) (acts : List A) :
+    ∀ j (b : AdmissionBuffer S A),
+      RowProgress step s acts b.states
+        (scanSlots step lim s head level j acts b).2.states
+        (scanSlots step lim s head level j acts b).1 := by
+  induction acts with
+  | nil =>
+    intro j b
+    exact ⟨fun _ _ => rfl,Nat.le_refl _,fun _ h => Or.inl h,by simp [Enabled]⟩
+  | cons a rest ih =>
+    intro j b
+    cases hs : step s a with
+    | none =>
+      simp only [scanSlots, hs, classify]
+      exact (ih (j+1) b).cons (fun _ _ => rfl) (Nat.le_refl _)
+        (fun _ h => Or.inl h) (by simp [hs])
+    | some t =>
+      cases he : full lim.edges b.edges.targets.length with
+      | true =>
+        simpa [scanSlots,hs,classify,he] using RowProgress.stay step s (a::rest) b.states
+      | false =>
+        cases ht : findId t b.states with
+        | some i =>
+          have hm : t ∈ b.states := by
+            apply Classical.byContradiction
+            intro hn
+            have hf := (findId_none t b.states).mpr hn
+            rw [ht] at hf
+            contradiction
+          simp only [scanSlots,hs,classify,he,Bool.false_eq_true,ite_false,ht]
+          apply (ih (j+1) (addOld b i a j)).cons (fun _ _ => rfl) (Nat.le_refl _)
+            (fun _ h => Or.inl h)
+          intro u hu
+          rw [hs] at hu
+          cases hu
+          exact hm
+        | none =>
+          cases hc : (full lim.depth level || full lim.states b.states.length) with
+          | true =>
+            simpa [scanSlots,hs,classify,he,ht,hc] using RowProgress.stay step s (a::rest) b.states
+          | false =>
+            simp only [scanSlots,hs,classify,he,Bool.false_eq_true,ite_false,ht,hc]
+            apply (ih (j+1) (addFresh b head level t a j)).cons
+              (at_append_left b.states [t]) (by simp [addFresh])
+            · intro u hu
+              simp only [addFresh,List.mem_append,List.mem_singleton] at hu
+              rcases hu with hu | hu
+              · exact Or.inl hu
+              · exact Or.inr (by rw [hu,hs])
+            · intro u hu
+              rw [hs] at hu
+              cases hu
+              simp [addFresh]
+
+#print axioms at_option
+#print axioms RowProgress.members
+#print axioms RowProgress.stay
+#print axioms RowProgress.cons
+#print axioms scanSlots_progress
 end SanguineGraphRefine
