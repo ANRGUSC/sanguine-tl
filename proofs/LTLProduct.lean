@@ -38,9 +38,9 @@ Proof lineage (Stateright-TL pinned commit
   These are unbounded unpacked trace statements, not finite BFS coverage.
   Main.lean verified_sound and violated_genuine remain downstream goals.
 
-No local Lean toolchain available during this checkpoint. All declarations
-in this file are draft candidates pending exact-head dependency-aware
-Lean compilation and transitive axiom audit; no kernel-check claim is made.
+Hosted Lean 4.36.0 checked the preceding tableau, layout and packing
+increment at PR #12 head 9f35a2c (workflow run 53077477419). Later changes
+require a fresh build and transitive axiom audit.
 -/
 
 namespace SanguineLTL
@@ -948,6 +948,171 @@ theorem hitAt_justice (vals : Valuation) (i : Nat) (node : RawNode) :
       (recursiveNode node = true → InfOften (hitAt vals i node)) := by
   cases node <;> simp [recursiveNode, JusticeAt, MuJustice, NuJustice] <;> rfl
 
+/-! Packed justice labels. Stateright-TL Accept.lean met_loop_spec and
+Tableau.lean Unmet treat acceptance as vector flags. Blood stores the
+corresponding recursive rows by first-occurrence mask. -/
+
+def hitBool (vals : Nat → Bool) (i : Nat) : RawNode → Bool
+  | .eventually a => !vals i || vals a
+  | .u _ b => !vals i || vals b
+  | .globally a => vals i || !vals a
+  | .r _ b => vals i || !vals b
+  | .w a _ => vals i || !vals a
+  | _ => false
+
+def asStreams (v : Nat → Nat → Bool) : Valuation := fun j t => v t j = true
+
+theorem hitBool_spec (v : Nat → Nat → Bool) (i : Nat) (n : RawNode) (t : Nat) :
+    hitBool (v t) i n = true ↔ hitAt (asStreams v) i n t := by
+  cases n <;> simp [hitBool, hitAt, asStreams]
+
+def justiceWord (nodes : List RawNode) (vals : Nat → Bool) : Nat :=
+  accumulate (trackedIds nodes)
+    (fun i => match nodes[i]? with
+      | some node => hitBool vals i node
+      | none => false)
+    (justiceIds nodes) 0
+
+theorem justice_mask_exact (nodes : List RawNode) (na ne : Nat)
+    (well : NodesSpec na ne 0 nodes) (i : Nat) (n : RawNode)
+    (idx : nodes[i]? = some n) (recurs : recursiveNode n = true)
+    (v : Nat → Nat → Bool) (t : Nat) :
+    (bitMask (trackedIds nodes) i &&& justiceWord nodes (v t)) ≠ 0 ↔
+      hitAt (asStreams v) i n t := by
+  have hi : i ∈ justiceIds nodes := (justiceIds_spec nodes na ne well i n idx).mpr recurs
+  have ok : NodeSpec na ne i n := by
+    simpa using nodeAt_spec na ne 0 i nodes n well idx
+  have tracked : i ∈ trackedIds nodes :=
+    (trackedIds_spec nodes i).mpr ⟨i, n, idx,
+      (needId_spec i i n).mp ((justice_test na ne i n ok).mpr recurs)⟩
+  rw [bitMask_read _ _ _ tracked, justiceWord, accumulate_bit _ _ _ _ _ tracked]
+  simp [hi, idx, hitBool_spec]
+
+theorem justice_rows_iff (nodes : List RawNode) (na ne : Nat)
+    (well : NodesSpec na ne 0 nodes) (v : Nat → Nat → Bool) :
+    (∀ i ∈ justiceIds nodes,
+      InfOften (fun t => (bitMask (trackedIds nodes) i &&& justiceWord nodes (v t)) ≠ 0)) ↔
+    (∀ i n, nodes[i]? = some n → JusticeAt (asStreams v) n (asStreams v i)) := by
+  constructor
+  · intro h i n idx
+    apply (hitAt_justice (asStreams v) i n).mpr
+    intro recurs start
+    obtain ⟨t, le, hit⟩ := h i ((justiceIds_spec nodes na ne well i n idx).mpr recurs) start
+    exact ⟨t, le, (justice_mask_exact nodes na ne well i n idx recurs v t).mp hit⟩
+  · intro h i hi start
+    have lt : i < nodes.length := List.mem_range.mp (List.mem_filter.mp hi).1
+    have idx : nodes[i]? = some nodes[i] := List.getElem?_eq_some_iff.mpr ⟨lt, rfl⟩
+    have recurs := (justiceIds_spec nodes na ne well i nodes[i] idx).mp hi
+    obtain ⟨t, le, hit⟩ := (hitAt_justice _ i nodes[i]).mp (h i nodes[i] idx) recurs start
+    exact ⟨t, le, (justice_mask_exact nodes na ne well i nodes[i] idx recurs v t).mpr hit⟩
+
+def unpacked (nodes : List RawNode) (guesses : Nat → Nat) : Valuation :=
+  fun i t => (bitMask (trackedIds nodes) i &&& guesses t) ≠ 0
+
+theorem packed_linked_iff (nodes : List RawNode) (v : Nat → Nat → Bool)
+    (guesses : Nat → Nat) (bound : ∀ t, guesses t < 2 ^ (trackedIds nodes).length) :
+    Linked nodes (asStreams v) (unpacked nodes guesses) ↔
+      ∀ t, guesses t = pack (trackedIds nodes) (v (t + 1)) := by
+  constructor
+  · intro h t
+    apply bounded_word_ext _ (trackedIds_unique nodes) _ _ (bound t) (pack_lt _ _)
+    intro i mem
+    rw [pack_roundtrip _ _ _ mem]
+    have ih := h i ((trackedIds_spec nodes i).mp mem) t
+    unfold unpacked asStreams at ih
+    rw [bitMask_read _ _ _ mem] at ih
+    exact Bool.eq_iff_iff.mpr ih
+  · intro h i ht t
+    have mem := (trackedIds_spec nodes i).mpr ht
+    unfold unpacked asStreams
+    rw [h t, bitMask_read _ _ _ mem, pack_roundtrip _ _ _ mem]
+
+/-! The local edge computation, following core/ltl.blood ltl_eval.
+Stateright-TL Letters.lean read_node_spec and read_letter_loop_spec
+compute edge letters. Here each evaluation additionally takes a packed
+guess, distinct state and step labels, and the F/G/W operators. -/
+
+def evaluateNode (atoms steps vals : Nat → Bool) (ids : List Nat)
+    (guess i : Nat) : RawNode → Bool
+  | .top => true
+  | .bottom => false
+  | .atom r => atoms r
+  | .step r => steps r
+  | .neg a => !vals a
+  | .conj a b => vals a && vals b
+  | .disj a b => vals a || vals b
+  | .next a => decide ((bitMask ids a &&& guess) ≠ 0)
+  | .eventually a => vals a || decide ((bitMask ids i &&& guess) ≠ 0)
+  | .globally a => vals a && decide ((bitMask ids i &&& guess) ≠ 0)
+  | .u a b | .w a b => vals b || (vals a && decide ((bitMask ids i &&& guess) ≠ 0))
+  | .r a b => vals b && (vals a || decide ((bitMask ids i &&& guess) ≠ 0))
+
+theorem evaluateNode_spec (atoms steps v : Nat → Nat → Bool)
+    (nodes : List RawNode) (guesses : Nat → Nat) (i : Nat) (n : RawNode) (t : Nat) :
+    v t i = evaluateNode (atoms t) (steps t) (v t) (trackedIds nodes) (guesses t) i n ↔
+      EdgeAt (asStreams atoms) (asStreams steps) (asStreams v) (unpacked nodes guesses) i n t := by
+  rw [Bool.eq_iff_iff]
+  cases n <;> simp [EdgeAt, asStreams, unpacked, evaluateNode]
+
+theorem eval_congr (atoms steps v w : Nat → Bool) (ids : List Nat)
+    (guess i na ne : Nat) (n : RawNode) (well : NodeSpec na ne i n)
+    (below : ∀ j, j < i → v j = w j) :
+    evaluateNode atoms steps v ids guess i n = evaluateNode atoms steps w ids guess i n := by
+  cases n with
+  | neg a | eventually a | globally a => simp only [evaluateNode, below a well]
+  | conj a b | disj a b | u a b | r a b | w a b =>
+    simp only [evaluateNode, below a well.1, below b well.2]
+  | _ => rfl
+
+def evalPrefix (atoms steps : Nat → Bool) (nodes : List RawNode)
+    (guess : Nat) : Nat → Nat → Bool
+  | 0 => fun _ => false
+  | k + 1 => fun j =>
+    if j = k then
+      match nodes[k]? with
+      | some node => evaluateNode atoms steps (evalPrefix atoms steps nodes guess k)
+                       (trackedIds nodes) guess k node
+      | none => false
+    else evalPrefix atoms steps nodes guess k j
+
+theorem evalPrefix_stable (atoms steps : Nat → Bool) (nodes : List RawNode)
+    (guess k d j : Nat) (before : j < k) :
+    evalPrefix atoms steps nodes guess (k + d) j =
+      evalPrefix atoms steps nodes guess k j := by
+  induction d with
+  | zero => simp
+  | succ d ih =>
+    have neq : j ≠ k + d := by omega
+    change evalPrefix atoms steps nodes guess ((k + d) + 1) j = _
+    rw [evalPrefix]
+    dsimp only
+    rw [ite_eq_right neq]
+    exact ih
+
+def evalValues (atoms steps : Nat → Bool) (nodes : List RawNode)
+    (guess : Nat) : Nat → Bool := evalPrefix atoms steps nodes guess nodes.length
+
+theorem eval_prior (atoms steps : Nat → Bool) (nodes : List RawNode)
+    (guess k j : Nat) (le : k ≤ nodes.length) (before : j < k) :
+    evalPrefix atoms steps nodes guess k j = evalValues atoms steps nodes guess j := by
+  have eq := evalPrefix_stable atoms steps nodes guess k (nodes.length - k) j before
+  rw [Nat.add_sub_of_le le] at eq
+  exact eq.symm
+
+theorem eval_prefix_exact (atoms steps : Nat → Bool) (nodes : List RawNode)
+    (guess na ne : Nat) (well : NodesSpec na ne 0 nodes)
+    (i : Nat) (n : RawNode) (idx : nodes[i]? = some n) :
+    evalValues atoms steps nodes guess i =
+      evaluateNode atoms steps (evalValues atoms steps nodes guess) (trackedIds nodes) guess i n := by
+  have lt := (List.getElem?_eq_some_iff.mp idx).choose
+  have wh : NodeSpec na ne i n := by simpa using nodeAt_spec na ne 0 i nodes n well idx
+  rw [← eval_prior atoms steps nodes guess (i + 1) i lt (by omega)]
+  rw [evalPrefix]
+  dsimp only
+  rw [ite_eq_left rfl, idx]
+  exact eval_congr atoms steps _ _ _ _ i na ne n wh
+    (fun j hj => eval_prior atoms steps nodes guess i j (Nat.le_of_lt lt) hj)
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -1007,5 +1172,14 @@ theorem hitAt_justice (vals : Valuation) (i : Nat) (node : RawNode) :
 #print axioms justice_test
 #print axioms justiceIds_spec
 #print axioms hitAt_justice
+#print axioms hitBool_spec
+#print axioms justice_mask_exact
+#print axioms justice_rows_iff
+#print axioms packed_linked_iff
+#print axioms evaluateNode_spec
+#print axioms eval_congr
+#print axioms evalPrefix_stable
+#print axioms eval_prior
+#print axioms eval_prefix_exact
 
 end SanguineLTL
