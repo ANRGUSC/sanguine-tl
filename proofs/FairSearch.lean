@@ -3285,6 +3285,116 @@ theorem link_tests {g : CSR} {k : Row} (r : Round g k) (id : Nat)
   · rintro ⟨leg,kept,dest⟩
     exact ⟨leg,u,reach,leg,kept,member,dest⟩
 
+/-- Record every completed transpose queue, in decreasing DFS rank,
+rather than choosing an arbitrary order for SCC members. -/
+inductive QueuePass (g : CSR) (log : List (Nat × Nat)) (k : Row)
+    (rank : Nat → Nat) : (Nat → Prop) → List Nat → (Nat → List Nat) → Prop where
+  | empty {pending : Nat → Prop} : (∀ v, ¬ pending v) →
+      QueuePass g log k rank pending [] (fun _ => [])
+  | flood {pending : Nat → Prop} [DecidablePred pending] {s : Nat}
+      {block ids : List Nat} {members : Nat → List Nat} :
+      pending s → (∀ v, pending v → v ≠ s → rank v < rank s) →
+      FloodQueue g log k pending s block [] →
+      QueuePass g log k rank (fun v => pending v ∧ ¬ ReverseMember g k pending s v)
+        ids members →
+      QueuePass g log k rank pending (s::ids) (fun c => if c = s then block else members c)
+
+theorem queue_pass_total {g : CSR} (shape : Shape g) {log : List (Nat × Nat)}
+    (rows : VisitedRows g log) {k : Row} {rank lab : Nat → Nat} {pending : Nat → Prop}
+    (pass : ReversePass g k rank lab pending) (valid : ∀ u, pending u → RootReach g u) :
+    ∃ ids members, QueuePass g log k rank pending ids members ∧ ids.Nodup ∧
+      (∀ c ∈ ids, pending c) ∧ (∀ v, pending v → lab v ∈ ids) ∧
+      (∀ c, (members c).Nodup) ∧
+      (∀ c v, v ∈ members c ↔ pending v ∧ lab v = c) := by
+  classical
+  induction pass with
+  | empty none =>
+    refine ⟨[],fun _ => [],.empty none,by simp,by simp,?_,by simp,?_⟩
+    · exact fun v hv => False.elim (none v hv)
+    · intro c v
+      simp [none v]
+  | @flood pending s seed last assign _ ih =>
+    obtain ⟨ids,members,queue,nd,remain,listed,unique,exactRows⟩ :=
+      ih (fun u h => valid u h.1)
+    obtain ⟨block,trace⟩ := flood_finishes shape rows (k := k) valid seed g.vertices
+      FloodQueue.seed (by simp)
+    have blockEq := flood_done rows valid seed trace
+    have unlisted : s ∉ ids := fun h => (remain s h).2 .seed
+    have splitLabel (v : Nat) (hv : pending v) :
+        lab v = s ↔ ReverseMember g k pending s v := by
+      constructor
+      · intro eq
+        apply Classical.byContradiction
+        intro h
+        exact unlisted (eq ▸ listed v ⟨hv,h⟩)
+      · exact assign v hv
+    refine ⟨_,_,.flood seed last trace queue,List.nodup_cons.mpr ⟨unlisted,nd⟩,?_,?_,?_,?_⟩
+    · intro c hc
+      rcases List.mem_cons.mp hc with eq | h
+      · exact eq.symm ▸ seed
+      · exact (remain c h).1
+    · intro v hv
+      by_cases h : ReverseMember g k pending s v
+      · exact List.mem_cons.mpr (.inl (assign v hv h))
+      · exact List.mem_cons.mpr (.inr (listed v ⟨hv,h⟩))
+    · intro c
+      by_cases h : c = s
+      · simpa [h] using (flood_inv rows valid seed trace).unique
+      · simpa [h] using unique c
+    · intro c v
+      by_cases h : c = s
+      · subst c
+        simp only [ite_true,blockEq]
+        constructor
+        · intro seen
+          have hv := ((flood_inv rows valid seed trace).valid v
+            (List.mem_append.mpr (.inl ((blockEq _).mpr seen)))).1
+          exact ⟨hv,assign v hv seen⟩
+        · exact fun hv => (splitLabel v hv.1).mp hv.2
+      · simp only [h,ite_false,exactRows]
+        exact ⟨fun hv => ⟨hv.1.1,hv.2⟩,
+          fun hv => ⟨⟨hv.1,fun seen => h (hv.2.symm.trans (assign v hv.1 seen))⟩,hv.2⟩⟩
+
+def QueueLayout {g : CSR} {k : Row} {r : Round g k} (log : List (Nat × Nat))
+    (layout : Layout r) : Prop :=
+  ∃ done, Cursor g k done [] ∧ (∀ u, u ∈ done ↔ RootReach g u) ∧
+    ReversePass g k (fun u => done.idxOf u) r.partition.label (RootReach g) ∧
+    QueuePass g log k (fun u => done.idxOf u) (RootReach g) r.ids layout.members ∧
+    ∀ c, (layout.members c).Nodup
+
+theorem queue_layout_total {g : CSR} (shape : Shape g) {log : List (Nat × Nat)}
+    (rows : VisitedRows g log) (k : Row) :
+    ∃ r : Round g k, ∃ layout : Layout r, QueueLayout log layout := by
+  obtain ⟨done,lab,trace,full,pass,_,exactLabels⟩ := kosaraju_total g shape k
+  obtain ⟨ids,members,queue,nd,_,listed,unique,membership⟩ :=
+    queue_pass_total shape rows pass (fun _ h => h)
+  let inside := fun c => collectInside g k lab c (members c)
+  have captured : ∀ c e, e ∈ inside c ↔ Internal g k lab c e :=
+    fun c e => inside_exact (members c) (membership c) e
+  have covers : ∀ c e, e ∈ inside c → c ∈ ids := by
+    intro c e he
+    obtain ⟨u,hu,_,_,eq,_⟩ := (captured c e).mp he
+    exact eq ▸ listed u hu
+  exact ⟨⟨⟨lab,exactLabels⟩,ids,inside,captured,covers⟩,
+    ⟨members,membership,nd,fun _ => rfl⟩,done,trace,full,pass,queue,unique⟩
+
+theorem queue_search_total (g : CSR) (shape : Shape g) (required : List Row)
+    (pairs : List (Row × Row)) :
+    ∃ done parent, ParentQueue g done [] parent ∧
+      ∃ rounds : ∀ k, Round g k, ∃ layouts : ∀ k, Layout (rounds k),
+        (∀ k, QueueLayout (visits g done).reverse (layouts k)) ∧
+        ∃ answer, liveIterate g rounds layouts required pairs (g.edges+1) (fun _ => true) =
+          some answer ∧ (answer = true ↔ ∃ run : Run g, AcceptRun run required pairs) ∧
+          (answer = true ↔ ∃ w : Witness, replay g w required pairs = true) := by
+  obtain ⟨done,trace,rows,_⟩ := transpose_total g shape
+  obtain ⟨parent,queue⟩ := parent_total trace
+  let rounds := fun k => Classical.choose (queue_layout_total shape rows k)
+  let layouts : ∀ k, Layout (rounds k) := fun k =>
+    Classical.choose (Classical.choose_spec (queue_layout_total shape rows k))
+  exact ⟨done,parent,queue,rounds,layouts,
+    fun k => Classical.choose_spec (Classical.choose_spec (queue_layout_total shape rows k)),
+    live_search_exact g shape rounds layouts required pairs⟩
+
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
 #print axioms row_recurrence
@@ -3432,4 +3542,7 @@ theorem link_tests {g : CSR} {k : Row} (r : Round g k) (id : Nat)
 #print axioms via_unseen
 #print axioms via_guard
 #print axioms link_tests
+#print axioms queue_pass_total
+#print axioms queue_layout_total
+#print axioms queue_search_total
 end SanguineFairSearch
