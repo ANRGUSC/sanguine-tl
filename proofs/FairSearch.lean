@@ -2670,6 +2670,52 @@ theorem layout_total (g : CSR) (shape : Shape g) (k : Row) :
   exact ⟨⟨⟨lab,exactLabels⟩,ids,rows,captured,covers⟩,
     ⟨⟨members,membership,(reversed_unique done nd).filter _,fun _ => rfl⟩⟩⟩
 
+/-- Re-read the mask after every cut, including within a round. -/
+def liveIterate (g : CSR) (rounds : ∀ k, Round g k)
+    (layouts : ∀ k, Layout (rounds k)) (required : List Row)
+    (pairs : List (Row × Row)) : Nat → Row → Option Bool
+  | 0, _ => none
+  | n+1, entry =>
+    let round := rounds entry
+    let out := liveScan g round.partition.label (layouts entry).members required pairs round.ids entry
+    if out.result.accepted then some true
+    else if out.result.changed then liveIterate g rounds layouts required pairs n out.result.live
+    else some false
+
+theorem live_refines (g : CSR) (shape : Shape g) (rounds : ∀ k, Round g k)
+    (layouts : ∀ k, Layout (rounds k)) (required : List Row)
+    (pairs : List (Row × Row)) (fuel : Nat) (entry : Row) :
+    liveIterate g rounds layouts required pairs fuel entry =
+      iterate g rounds required pairs fuel entry := by
+  induction fuel generalizing entry with
+  | zero => rfl
+  | succ n ih =>
+    have eq := (live_scan_exact shape (layouts entry) required pairs
+      (rounds entry).ids entry (layouts entry).order (fun _ _ _ _ _ _ => rfl)).1
+    simp only [liveIterate,iterate,eq,ih]
+
+theorem live_search_exact (g : CSR) (shape : Shape g) (rounds : ∀ k, Round g k)
+    (layouts : ∀ k, Layout (rounds k)) (required : List Row) (pairs : List (Row × Row)) :
+    ∃ answer,
+      liveIterate g rounds layouts required pairs (g.edges+1) (fun _ => true) = some answer ∧
+      (answer = true ↔ ∃ r : Run g, AcceptRun r required pairs) ∧
+      (answer = true ↔ ∃ w : Witness, replay g w required pairs = true) := by
+  obtain ⟨done,_,_,index⟩ := transpose_total g shape
+  obtain ⟨answer,run,iffRun⟩ := search_exact g shape _ index rounds required pairs
+  exact ⟨answer,(live_refines g shape rounds layouts required pairs _ _).trans run,
+    iffRun,iffRun.trans (fair_lasso_iff g required pairs)⟩
+
+theorem live_search_total (g : CSR) (shape : Shape g) (required : List Row)
+    (pairs : List (Row × Row)) :
+    ∃ rounds : ∀ k, Round g k, ∃ layouts : ∀ k, Layout (rounds k), ∃ answer,
+      liveIterate g rounds layouts required pairs (g.edges+1) (fun _ => true) = some answer ∧
+      (answer = true ↔ ∃ r : Run g, AcceptRun r required pairs) ∧
+      (answer = true ↔ ∃ w : Witness, replay g w required pairs = true) := by
+  let rounds := fun k => Classical.choose (layout_total g shape k)
+  let layouts : ∀ k, Layout (rounds k) :=
+    fun k => Classical.choice (Classical.choose_spec (layout_total g shape k))
+  exact ⟨rounds,layouts,live_search_exact g shape rounds layouts required pairs⟩
+
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
 #print axioms row_recurrence
@@ -2788,4 +2834,7 @@ theorem layout_total (g : CSR) (shape : Shape g) (k : Row) :
 #print axioms live_inside
 #print axioms live_scan_exact
 #print axioms layout_total
+#print axioms live_refines
+#print axioms live_search_exact
+#print axioms live_search_total
 end SanguineFairSearch
