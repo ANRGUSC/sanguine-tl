@@ -1663,7 +1663,7 @@ theorem row_facts [DecidableEq S] {m : Callbacks S A} {lim : Limits}
     (at_some_lt _ _ _ hs)
   obtain ⟨e,he,rank,path⟩ := queue_head q hlt hs
   have parent := bfs_parents run
-  have meta := bfs_linked run
+  have hmeta := bfs_linked run
   have qr := scanSlots_queue m lim s head _ _ path (m.actions s) 0 b (fun _ h => h) q
   have hp := scanSlots_parents m.step lim s head _ _ (m.actions s) 0 b e
     parent.2 parent.1 he rank
@@ -1671,9 +1671,9 @@ theorem row_facts [DecidableEq S] {m : Callbacks S A} {lim : Limits}
     intro i a h
     simpa using h
   have link := scanSlots_linked m lim s head (rowLevel head boundary level)
-    _ _ (m.actions s) 0 b slots hs meta.1 q.align meta.2
+    _ _ (m.actions s) 0 b slots hs hmeta.1 q.align hmeta.2
   have ok := scanSlots_close_ok m.step lim s head (rowLevel head boundary level)
-    _ 0 (m.actions s) b meta.1 q.align
+    _ 0 (m.actions s) b hmeta.1 q.align
   exact ⟨qr.align,hp,qr.minimal,link,ok.1,qr.unique⟩
 
 theorem return_facts [DecidableEq S] {m : Callbacks S A} {lim : Limits}
@@ -1720,4 +1720,119 @@ theorem returned_shortest [DecidableEq S] {m : Callbacks S A} {lim : Limits}
 #print axioms row_facts
 #print axioms return_facts
 #print axioms returned_shortest
+
+/-- Remove one witness in a finite enumeration. The enumeration need not
+be duplicate-free and may include unreachable states. -/
+theorem remove_witness {x : S} {ys : List S} (hm : x ∈ ys) :
+    ∃ zs : List S, ys.length = zs.length + 1 ∧ ∀ y ∈ ys, y ≠ x → y ∈ zs := by
+  induction ys with
+  | nil => simp at hm
+  | cons a ys ih =>
+    rcases List.mem_cons.mp hm with eq | tail
+    · subst a
+      refine ⟨ys,rfl,?_⟩
+      intro y hy ne
+      exact (List.mem_cons.mp hy).resolve_left ne
+    · obtain ⟨zs,hl,keep⟩ := ih tail
+      refine ⟨a :: zs,by simp [hl],?_⟩
+      intro y hy ne
+      rcases List.mem_cons.mp hy with he | ht
+      · exact List.mem_cons.mpr (Or.inl he)
+      · exact List.mem_cons_of_mem _ (keep y ht ne)
+
+theorem size_of_enumeration (xs ys : List S) (nd : xs.Nodup)
+    (incl : ∀ s ∈ xs, s ∈ ys) : xs.length ≤ ys.length := by
+  induction xs generalizing ys with
+  | nil => exact Nat.zero_le _
+  | cons x xs ih =>
+    obtain ⟨fresh,unique⟩ := List.nodup_cons.mp nd
+    obtain ⟨zs,len,keep⟩ := remove_witness (incl x List.mem_cons_self)
+    have sub : ∀ y ∈ xs, y ∈ zs := by
+      intro y hy
+      apply keep y (incl y (List.mem_cons_of_mem _ hy))
+      intro eq
+      subst y
+      exact fresh hy
+    have h := ih zs unique sub
+    rw [List.length_cons,len]
+    omega
+
+/-- With finite reachable states, a normal return exists even with all
+three limits disabled. This does not assume the result was already closed. -/
+theorem return_with_finite_reach [DecidableEq S] (m : Callbacks S A) (lim : Limits)
+    (universeStates : List S)
+    (finite : ∀ s n, Distance m s n → s ∈ universeStates) :
+    ∃ ok out, Returned m lim ok out := by
+  apply return_exists (n:=universeStates.length)
+  intro head boundary level b run
+  apply size_of_enumeration _ _ (bfs_queue run).unique
+  intro s hs
+  obtain ⟨n,path⟩ := (bfs_prefix_facts run).reachable s hs
+  exact finite s n path
+
+/-- A disabled limit can never by itself stop root seeding. -/
+theorem seed_unbounded [DecidableEq S] (roots : List S) :
+    ∀ xs, (seedStates 0 roots xs).1 = true := by
+  induction roots with
+  | nil => intro xs; rfl
+  | cons r rs ih =>
+    intro xs
+    cases h : admitRoot 0 xs r with
+    | none =>
+      have cut := (root_cut_exact 0 xs r).mp h
+      simp at cut
+    | some ys => simpa [seedStates,h] using ih ys
+
+def unlimited : Limits := ⟨0,0,0⟩
+
+theorem scan_unbounded [DecidableEq S] (m : Callbacks S A) (s : S)
+    (head level : Nat) (acts : List A) :
+    ∀ j b, (scanSlots m.step unlimited s head level j acts b).1 = true := by
+  induction acts with
+  | nil => intro j b; rfl
+  | cons a rest ih =>
+    intro j b
+    cases hs : m.step s a with
+    | none => simpa [scanSlots,hs,classify] using ih (j+1) b
+    | some t =>
+      cases ht : findId t b.states with
+      | none =>
+        simpa [scanSlots,hs,classify,unlimited,full,ht] using
+          ih (j+1) (addFresh b head level t a j)
+      | some i =>
+        simpa [scanSlots,hs,classify,unlimited,full,ht] using
+          ih (j+1) (addOld b i a j)
+
+theorem unlimited_complete [DecidableEq S] {m : Callbacks S A}
+    (init : m.initial ≠ []) {ok : Bool} {out : AdmissionBuffer S A}
+    (r : Returned m unlimited ok out) : ok = true := by
+  cases r with
+  | empty h => exact False.elim (init h)
+  | rootCut hs =>
+    have h := seed_unbounded m.initial []
+    change seedStates 0 m.initial [] = _ at hs
+    rw [hs] at h
+    contradiction
+  | @rowCut head boundary level b s c _ _ hr =>
+    have h := scan_unbounded m s head (rowLevel head boundary level) (m.actions s) 0 b
+    rw [hr] at h
+    contradiction
+  | done _ _ => rfl
+
+theorem finite_complete_graph [DecidableEq S] (m : Callbacks S A)
+    (init : m.initial ≠ []) (universeStates : List S)
+    (finite : ∀ s n, Distance m s n → s ∈ universeStates) :
+    ∃ b, Returned m unlimited true b ∧ ∀ s, s ∈ b.states ↔ ∃ n, Distance m s n := by
+  obtain ⟨ok,b,r⟩ := return_with_finite_reach m unlimited universeStates finite
+  have ho := unlimited_complete init r
+  subst ok
+  exact ⟨b,r,returned_reachability r⟩
+
+#print axioms remove_witness
+#print axioms size_of_enumeration
+#print axioms return_with_finite_reach
+#print axioms seed_unbounded
+#print axioms scan_unbounded
+#print axioms unlimited_complete
+#print axioms finite_complete_graph
 end SanguineGraphRefine
