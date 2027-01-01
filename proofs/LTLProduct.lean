@@ -2045,7 +2045,7 @@ theorem limitedProduct_success (base : LabeledBase) (nodes : List RawNode) (lim 
       (placeholders first roots) = some out.queue := by
   unfold limitedProduct at run
   split at run
-  · contradiction
+  · simp at run
   · exact limitedLoop_success _ _ _ _ _ _ _ run
 
 theorem limitedLoop_total (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
@@ -2066,6 +2066,7 @@ theorem limitedLoop_total (base : LabeledBase) (nodes : List RawNode) (lim : Lim
     | none => exact ⟨.ok p, rfl⟩
     | some v =>
       rw [get] at full
+      dsimp only
       cases hs : scanLimited base nodes v lim (candidatePairs base nodes v) p with
       | error why => exact ⟨.error why, rfl⟩
       | ok next =>
@@ -2144,7 +2145,7 @@ theorem lift_fair_iff (labels : BaseLabels) (f : FairInput) (s e : Nat → Nat)
     (edges : Nat → StoredEdge) (via : ∀ t, (edges t).via = e t) :
     liftedFair labels f s edges ↔ fairRun labels f s e := by
   unfold liftedFair fairRun
-  simp only [via, Bool.or_eq_true, Bool.not_eq_true]
+  simp only [via, Bool.or_eq_true]
   apply and_congr _ Iff.rfl
   apply forall_congr'
   intro row
@@ -2250,7 +2251,7 @@ theorem placeholder_index (base : LabeledBase) (nodes : List RawNode) (fuel firs
     (r : Nat) (hr : r < roots) : q[r]? = some ⟨r+first, none⟩ := by
   obtain ⟨extra, eq⟩ := explore_prefix _ _ _ _ _ _ success
   rw [eq, List.getElem?_append_left (by simpa [placeholders] using hr)]
-  simp [placeholders, List.getElem?_eq_getElem, hr]
+  simp [placeholders, hr]
 
 theorem native_target (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
     (closed : Closed base nodes q) (i : Nat) (v : Vertex) (get : q[i]? = some v)
@@ -2285,7 +2286,8 @@ theorem native_decode (base : LabeledBase) (nodes : List RawNode) (q : List Vert
     cases t with
     | zero => simp [projectedVertex, s, v0]
     | succ t =>
-      have next := (Classical.choose_spec (step t)).1
+      have next : q[(edges t).target]? = some ⟨base.target (edges t).via, some (g t)⟩ :=
+        (Classical.choose_spec (step t)).1
       rw [(run.2 t).2, get] at next
       have eq : v (t+1) = ⟨base.target (edges t).via, some (g t)⟩ := Option.some.inj next
       simp [projectedVertex, s, eq]
@@ -2310,6 +2312,152 @@ theorem native_encode (base : LabeledBase) (nodes : List RawNode) (q : List Vert
     have target : q[(edges t).target]? = some (projectedVertex s g (t+1)) := recd.2.2.2.1
     exact ⟨recd.2.1, nd.eq_of_getElem?_eq (List.getElem?_eq_some_iff.mp target).choose
       (target.trans (get (t+1)).symm)⟩
+
+/-- The fairness rows are read at the actual source queue slot, using
+the original completed-edge identity in the via column. -/
+def stateAt (q : List Vertex) (ids : Nat → Nat) (t : Nat) : Nat :=
+  ((q[ids t]?).getD ⟨0, none⟩).state
+
+theorem native_state_eq (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (r : Nat) (ids : Nat → Nat) (edges : Nat → StoredEdge)
+    (s e g : Nat → Nat) (root : q[r]? = some ⟨s 0, none⟩)
+    (run : NativeWalk base nodes q r ids edges)
+    (recorded : storedRun base nodes q s e g edges) : stateAt q ids = s := by
+  funext t
+  cases t with
+  | zero => simp [stateAt, run.1, root]
+  | succ t =>
+    obtain ⟨_, _, _, _, dest, _⟩ := recorded t
+    rw [(run.2 t).2] at dest
+    simp [stateAt, dest, projected_state]
+
+def acceptsAt (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (labels : BaseLabels) (f : FairInput) (r : Nat) :=
+  ∃ ids edges, NativeWalk base nodes q r ids edges ∧
+    liftedFair labels f (stateAt q ids) edges ∧ storedJustice nodes edges
+
+theorem acceptsAt_iff (base : LabeledBase) (nodes : List RawNode) (labels : BaseLabels)
+    (f : FairInput) (lim : Limits) (first roots states na ne : Nat)
+    (slice : first + roots ≤ states) (targets : TargetsIn base states)
+    (well : NodesSpec na ne 0 nodes) (root : RawNode)
+    (idx : nodes[nodes.length - 1]? = some root) (ok : combinations nodes ≠ 0)
+    (out : Progress) (run : limitedProduct base nodes lim first roots states = some (.ok out))
+    (r : Nat) (hr : r < roots) :
+    acceptsAt base nodes out.queue labels f r ↔
+      ∃ s e, s 0 = r + first ∧ fairRun labels f s e ∧ BaseWalk base s e ∧
+        ¬ semantic (asStreams (fun t => base.atom (s t))) (asStreams (fun t => base.step (e t)))
+          nodes (nodes.length - 1) 0 := by
+  have full := limitedProduct_success _ _ _ _ _ _ _ run
+  have initial := placeholder_index _ _ _ _ _ _ full r hr
+  obtain ⟨closed, _, unique⟩ := explore_success _ _ _ _ _ _ (by intro i hi; omega) full
+  have nd := unique (placeholders_unique first roots)
+  constructor
+  · rintro ⟨ids, edges, path, fair, hits⟩
+    obtain ⟨s, g, start, stored⟩ := native_decode _ _ _ closed _ _ initial ids edges path
+    have h0 : out.queue[r]? = some ⟨s 0, none⟩ := by rw [start, initial]
+    rw [native_state_eq _ _ _ _ _ _ _ _ _ h0 path stored] at fair
+    refine ⟨s, fun t => (edges t).via, start, ?_⟩
+    apply (limited_fair_product_iff base nodes labels f lim first roots states na ne
+      slice targets well root idx ok out run r hr s _ start).mp
+    exact ⟨g, edges, stored, fair, hits⟩
+  · rintro ⟨s, e, start, h⟩
+    obtain ⟨g, edges, stored, fair, hits⟩ :=
+      (limited_fair_product_iff base nodes labels f lim first roots states na ne
+        slice targets well root idx ok out run r hr s e start).mpr h
+    have h0 : out.queue[r]? = some ⟨s 0, none⟩ := by rw [start, initial]
+    obtain ⟨ids, path⟩ := native_encode _ _ _ nd _ _ _ _ _ h0 stored
+    exact ⟨ids, edges, path, (native_state_eq _ _ _ _ _ _ _ _ _ h0 path stored).symm ▸ fair, hits⟩
+
+/-! Input to completed edge rows. Edges are given in source order as
+pairs of original CSR edge ID and target. The indexing proof below
+relates each completed CSR slot to exactly the corresponding real or
+synthetic edge. The original edge sentinel is only interpreted after
+the comparison against the real edge count. -/
+
+structure RealInput where
+  states : Nat
+  count : Nat
+  row : Nat → List (Nat × Nat)
+
+def InputOK (b : RealInput) : Prop :=
+  ∀ s, s < b.states → ∀ t ∈ b.row s, t.1 < b.count ∧ t.2 < b.states
+
+def completedRows (b : RealInput) (tlc : Bool) :=
+  (List.range b.states).map (fun s => completeRow tlc s (b.row s))
+
+def completedSlot (b : RealInput) (tlc : Bool) (e : Nat) : CompletedEdge :=
+  ((completedRows b tlc).flatten[e]?).getD ⟨0, 0, none⟩
+
+def completedOut (b : RealInput) (tlc : Bool) (s : Nat) : List Nat :=
+  (List.range (completeRow tlc s (b.row s)).length).map
+    (fun j => rowOffset (completedRows b tlc) s + j)
+
+theorem completed_get (b : RealInput) (tlc : Bool) (s : Nat) (hs : s < b.states) :
+    (completedRows b tlc)[s]? = some (completeRow tlc s (b.row s)) := by
+  simp [completedRows, hs]
+
+theorem completed_slot_iff (b : RealInput) (tlc : Bool) (s : Nat) (hs : s < b.states)
+    (a : CompletedEdge) :
+    (∃ e ∈ completedOut b tlc s, completedSlot b tlc e = a) ↔
+      a ∈ completeRow tlc s (b.row s) := by
+  constructor
+  · rintro ⟨e, he, rfl⟩
+    obtain ⟨j, hj, rfl⟩ := List.mem_map.mp he
+    have lt := List.mem_range.mp hj
+    have slot := csr_exact _ _ _ (completed_get b tlc s hs) j lt
+    unfold completedSlot
+    rw [slot, List.getElem?_eq_getElem lt]
+    exact List.getElem_mem lt
+  · intro h
+    obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp h
+    have lt := (List.getElem?_eq_some_iff.mp hj).choose
+    refine ⟨_, List.mem_map.mpr ⟨j, List.mem_range.mpr lt, rfl⟩, ?_⟩
+    unfold completedSlot
+    rw [csr_exact _ _ _ (completed_get b tlc s hs) j lt, hj]
+    rfl
+
+theorem completed_bounds (b : RealInput) (tlc : Bool) (valid : InputOK b)
+    (s : Nat) (hs : s < b.states) (e : Nat) (he : e ∈ completedOut b tlc s) :
+    (completedSlot b tlc e).source = s ∧
+    (completedSlot b tlc e).target < b.states ∧
+    (∀ j, (completedSlot b tlc e).realIndex = some j → j < b.count) := by
+  have h := (completed_slot_iff b tlc s hs _).mp ⟨e, he, rfl⟩
+  generalize completedSlot b tlc e = a at *
+  rcases List.mem_append.mp h with real | synthetic
+  · obtain ⟨⟨j,t⟩, mem, rfl⟩ := List.mem_map.mp real
+    obtain ⟨le, lt⟩ := valid s hs (j,t) mem
+    exact ⟨rfl, lt, fun _ eq => Option.some.inj eq ▸ le⟩
+  · split at synthetic
+    · obtain rfl := List.mem_singleton.mp synthetic
+      exact ⟨rfl, hs, by simp⟩
+    · contradiction
+
+def originalID (b : RealInput) (tlc : Bool) (e : Nat) :=
+  (completedSlot b tlc e).realIndex.getD b.count
+
+def originalIndex (b : RealInput) (tlc : Bool) (e : Nat) :=
+  if originalID b tlc e < b.count then some (originalID b tlc e) else none
+
+theorem originalIndex_spec (b : RealInput) (tlc : Bool) (valid : InputOK b)
+    (s : Nat) (hs : s < b.states) (e : Nat) (he : e ∈ completedOut b tlc s) :
+    originalIndex b tlc e = (completedSlot b tlc e).realIndex := by
+  unfold originalIndex originalID
+  cases h : (completedSlot b tlc e).realIndex with
+  | none => simp
+  | some j => simp [(completed_bounds b tlc valid s hs e he).2.2 j h]
+
+def baseLabels (b : RealInput) (tlc : Bool) : BaseLabels :=
+  ⟨b.row, originalIndex b tlc⟩
+
+def toBase (b : RealInput) (tlc : Bool) (q : EvalQuery) : LabeledBase where
+  outgoing := completedOut b tlc
+  target := fun e => (completedSlot b tlc e).target
+  atom := fun s i => readBit (q.atoms[i]?.getD []) s
+  step := fun e i => takenAt (baseLabels b tlc) (q.steps[i]?.getD []) e
+
+theorem toBase_targets (b : RealInput) (tlc : Bool) (q : EvalQuery) (valid : InputOK b) :
+    TargetsIn (toBase b tlc q) b.states :=
+  fun s hs e he => (completed_bounds b tlc valid s hs e he).2.1
 
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
@@ -2438,5 +2586,12 @@ theorem native_encode (base : LabeledBase) (nodes : List RawNode) (q : List Vert
 #print axioms native_target
 #print axioms native_decode
 #print axioms native_encode
+#print axioms native_state_eq
+#print axioms acceptsAt_iff
+#print axioms completed_get
+#print axioms completed_slot_iff
+#print axioms completed_bounds
+#print axioms originalIndex_spec
+#print axioms toBase_targets
 
 end SanguineLTL
