@@ -4,9 +4,11 @@ import Fair
 An incremental proof of the fair-cycle search, building on the checked CSR
 and witness contracts in Fair.lean. The proof separates raw input guards,
 infinite-run semantics, lasso replay, Kosaraju event traces, and Streett
-rounds. The remaining implementation obligations include deriving traces
-from the actual mutable cursor/transpose buffers and mapping the emitted
-parent and link arrays to the selected witness.
+rounds. Parent and via array writes, link backtracking and witness emission
+are tracked explicitly. The scope is a mathematical Nat/list model.
+The proofs do not certify compiled Blood, machine arithmetic or allocation.
+Layouts abstract the order of whole-component enumeration and row collection;
+the verdict is independent of that choice.
 -/
 namespace SanguineFairSearch
 open SanguineFair
@@ -3103,11 +3105,11 @@ theorem dispatch_iff {g : CSR} (shape : Shape g) (rounds : ∀ k, Round g k)
       · intro _
         refine ⟨entry,id,?_,ok⟩
         simp only [Dispatch,outEq,h,ite_true]
-        exact ⟨rfl,mem,ok,pick⟩
+        exact ⟨trivial,mem,ok,pick⟩
       · intro _
         simp only [liveIterate,outEq,h,ite_true]
     · by_cases changed : out.result.changed = true
-      · simp only [liveIterate,Dispatch,outEq,h,changed,ite_false,ite_true,true_and,ih]
+      · simp [liveIterate,Dispatch,outEq,h,changed,ih]
       · simp [liveIterate,Dispatch,outEq,h,changed]
 
 theorem live_witness_exact {g : CSR} (shape : Shape g) {src parent : Nat → Nat}
@@ -3132,6 +3134,95 @@ theorem live_witness_exact {g : CSR} (shape : Shape g) {src parent : Nat → Nat
     have valid := witness_output_sound required pairs ok out
     obtain ⟨run,fair,_,_⟩ := replay_accepting_run_exact _ _ _ _ valid
     exact ⟨run,fair⟩
+
+/-- Source return records. The invalid input and empty-root guards both
+precede all graph indexing. For positive root counts, the negative return
+requires a completed stable search. The positive return carries the
+actual parent, selection and link traces, with no replay premise. -/
+def emptyCycle (valid : Bool) : Witness := ⟨valid,false,0,[],[]⟩
+
+def SearchOutput (g : CSR) (required : List Row) (pairs : List (Row × Row))
+    (w : Witness) : Prop :=
+  ∃ rounds : ∀ k, Round g k, ∃ layouts : ∀ k, Layout (rounds k),
+    (liveIterate g rounds layouts required pairs (g.edges+1) (fun _ => true) = some false ∧
+      w = emptyCycle true) ∨
+    ∃ done parent, ParentQueue g done [] parent ∧
+      ∃ index : SourceIndex g (buildRev g (visits g done).reverse).src, ∃ key id,
+        Dispatch rounds layouts required pairs key id (g.edges+1) (fun _ => true) ∧
+        classify ((rounds key).rows id) required pairs = .accept ∧
+        WitnessOutput (frozenComponent (rounds key).partition id ((rounds key).rows id)
+          (buildRev g (visits g done).reverse).src index ((rounds key).captured id))
+          parent done (chooseEdges ((rounds key).rows id) required pairs) w
+
+theorem output_total (g : CSR) (shape : Shape g) (required : List Row)
+    (pairs : List (Row × Row)) : ∃ w, SearchOutput g required pairs w := by
+  obtain ⟨rounds,layouts,answer,result,iffRun,_⟩ := live_search_total g shape required pairs
+  cases answer with
+  | false => exact ⟨_,rounds,layouts,.inl ⟨result,rfl⟩⟩
+  | true =>
+    obtain ⟨done,trace,_,index⟩ := transpose_total g shape
+    obtain ⟨parent,queue⟩ := parent_total trace
+    obtain ⟨key,id,w,send,ok,output⟩ :=
+      (live_witness_exact shape index queue rounds layouts required pairs).mp (iffRun.mp rfl)
+    exact ⟨w,rounds,layouts,.inr ⟨done,parent,queue,index,key,id,send,ok,output⟩⟩
+
+theorem output_exact {g : CSR} (shape : Shape g) {required : List Row}
+    {pairs : List (Row × Row)} {w : Witness} (out : SearchOutput g required pairs w) :
+    w.valid = true ∧ (w.found = true ↔ ∃ run : Run g, AcceptRun run required pairs) ∧
+    (w.found = true → replay g w required pairs = true) := by
+  obtain ⟨rounds,layouts,negative | positive⟩ := out
+  · obtain ⟨result,rfl⟩ := negative
+    obtain ⟨answer,run,iffRun,_⟩ := live_search_exact g shape rounds layouts required pairs
+    have eq : false = answer := Option.some.inj (result.symm.trans run)
+    subst answer
+    exact ⟨rfl,iffRun,fun h => by cases h⟩
+  · obtain ⟨done,parent,queue,index,key,id,send,ok,output⟩ := positive
+    have valid := witness_output_sound required pairs ok output
+    have hdr := ((replay_correct g w required pairs).mp valid).1
+    exact ⟨hdr.1,⟨fun _ => (fair_lasso_iff g required pairs).mpr ⟨w,valid⟩,
+      fun _ => hdr.2.1⟩,fun _ => valid⟩
+
+def FairCycleOutput (r : Raw) (w : Witness) : Prop :=
+  if rawShape r then
+    if r.roots = 0 then w = emptyCycle true
+    else SearchOutput r.decode r.requiredRows r.streettPairs w
+  else w = emptyCycle false
+
+theorem fair_cycle_total (r : Raw) : ∃ w, FairCycleOutput r w := by
+  unfold FairCycleOutput
+  by_cases valid : rawShape r = true
+  · simp only [valid,ite_true]
+    by_cases zero : r.roots = 0
+    · exact ⟨emptyCycle true,by simp [zero]⟩
+    · simp only [zero,ite_false]
+      exact output_total _ (raw_decode_shape r ((raw_shape_correct r).mp valid)) _ _
+  · exact ⟨emptyCycle false,by simp [valid]⟩
+
+theorem fair_cycle_exact {r : Raw} {w : Witness} (output : FairCycleOutput r w) :
+    (w.valid = true ↔ RawWellFormed r) ∧
+    (w.found = true ↔ RawWellFormed r ∧
+      ∃ run : Run r.decode, AcceptRun run r.requiredRows r.streettPairs) ∧
+    (w.found = true → replayRaw r w = true) := by
+  unfold FairCycleOutput at output
+  by_cases valid : rawShape r = true
+  · have wf := (raw_shape_correct r).mp valid
+    simp only [valid,ite_true] at output
+    by_cases zero : r.roots = 0
+    · simp only [zero,ite_true] at output
+      subst w
+      refine ⟨⟨fun _ => wf,fun _ => rfl⟩,⟨fun h => by cases h,?_⟩,fun h => by cases h⟩
+      rintro ⟨_,run,_⟩
+      have root : run.vertex 0 < r.roots := run.root
+      rw [zero] at root
+      exact False.elim (Nat.not_lt_zero _ root)
+    · simp only [zero,ite_false] at output
+      obtain ⟨v,iffRun,sound⟩ := output_exact (raw_decode_shape r wf) output
+      exact ⟨⟨fun _ => wf,fun _ => v⟩,⟨fun h => ⟨wf,iffRun.mp h⟩,
+        fun h => iffRun.mpr h.2⟩,fun h => by simpa [replayRaw,valid] using sound h⟩
+  · have bad : ¬ RawWellFormed r := fun h => valid ((raw_shape_correct r).mpr h)
+    simp [valid] at output
+    subst w
+    simp [emptyCycle,bad]
 
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
@@ -3272,4 +3363,8 @@ theorem live_witness_exact {g : CSR} (shape : Shape g) {src parent : Nat → Nat
 #print axioms witness_output_total
 #print axioms dispatch_iff
 #print axioms live_witness_exact
+#print axioms output_total
+#print axioms output_exact
+#print axioms fair_cycle_total
+#print axioms fair_cycle_exact
 end SanguineFairSearch
