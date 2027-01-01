@@ -2776,6 +2776,383 @@ theorem rooted_slots_iff (b : RealInput) (tlc : Bool) (input : InputOK b)
   exact (slotAcceptsAt_iff b tlc input q out.queue closed f roots r (r+first)
     (by omega) get).trans (rooted_product_iff b tlc input q f lim first roots slice valid ok out run r hr)
 
+
+/-! The base graph uses contiguous CSR ranges in core/ltl.blood.
+Replay.lean Walk.append and Walk.facts use explicit (state,edge) pairs.
+Here ltl_project emits only the original numeric ID, including m for
+every silent step. The source must therefore be recovered inductively. -/
+def fromCSR (g : SanguineFair.CSR) : RealInput where
+  states := g.vertices
+  count := g.edges
+  row := fun s => (List.range (g.offsets (s+1) - g.offsets s)).map fun i =>
+    (g.offsets s + i, g.targets (g.offsets s + i))
+
+theorem fromCSR_exact (g : SanguineFair.CSR) (ok : SanguineFair.Shape g)
+    (s : Nat) (hs : s < g.vertices) (e t : Nat) :
+    (e,t) ∈ (fromCSR g).row s ↔ SanguineFair.Legal g s e ∧ g.targets e = t := by
+  rw [SanguineFair.legal_iff_row g ok s e hs]
+  constructor
+  · intro mem
+    obtain ⟨i, hi, eq⟩ := List.mem_map.mp mem
+    have lt := List.mem_range.mp hi
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj eq
+    exact ⟨by omega, rfl⟩
+  · rintro ⟨⟨lo, hi⟩, rfl⟩
+    exact List.mem_map.mpr ⟨e - g.offsets s, List.mem_range.mpr (by omega),
+      by simp [Nat.add_sub_of_le lo]⟩
+
+theorem fromCSR_valid (g : SanguineFair.CSR) (ok : SanguineFair.Shape g) :
+    InputOK (fromCSR g) := by
+  rintro s hs ⟨e,t⟩ mem
+  obtain ⟨legal,rfl⟩ := (fromCSR_exact g ok s hs e t).mp mem
+  exact ⟨legal.2.1, ok.2.2.2.2 e legal.2.1⟩
+
+def OriginalStep (g : SanguineFair.CSR) (tlc : Bool) (s e t : Nat) : Prop :=
+  (SanguineFair.Legal g s e ∧ g.targets e = t) ∨
+    (e = g.edges ∧ t = s ∧ (tlc = true ∨ g.offsets s = g.offsets (s+1)))
+
+theorem projected_step (g : SanguineFair.CSR) (ok : SanguineFair.Shape g)
+    (tlc : Bool) (s : Nat) (hs : s < g.vertices) (e : Nat)
+    (he : e ∈ completedOut (fromCSR g) tlc s) :
+    OriginalStep g tlc s (originalID (fromCSR g) tlc e)
+      (completedSlot (fromCSR g) tlc e).target := by
+  have mem := (completed_slot_iff (fromCSR g) tlc s hs _).mp ⟨e, he, rfl⟩
+  unfold originalID
+  generalize completedSlot (fromCSR g) tlc e = a at *
+  rcases List.mem_append.mp mem with real | synthetic
+  · obtain ⟨⟨j,t⟩, hj, rfl⟩ := List.mem_map.mp real
+    exact Or.inl ((fromCSR_exact g ok s hs j t).mp hj)
+  · split at synthetic
+    · rename_i cond
+      obtain rfl := List.mem_singleton.mp synthetic
+      refine Or.inr ⟨rfl, rfl, ?_⟩
+      have mono := ok.2.2.2.1 s hs
+      simp only [Bool.or_eq_true] at cond
+      rcases cond with h | h
+      · exact Or.inl h
+      · have nil : (fromCSR g).row s = [] := by simpa using h
+        have len := congrArg List.length nil
+        simp [fromCSR] at len
+        exact Or.inr (by omega)
+    · simp at synthetic
+
+
+def OriginalWalk (g : SanguineFair.CSR) (tlc : Bool) : Nat → List Nat → Nat → Prop
+  | s, [], t => s = t
+  | s, e :: es, t => ∃ u, OriginalStep g tlc s e u ∧ OriginalWalk g tlc u es t
+
+def projectSlots (g : SanguineFair.CSR) (tlc : Bool) (q : EvalQuery)
+    (vs : List Vertex) (slots : List Nat) :=
+  ltlProject (fromCSR g) tlc
+    (fun i => (storedAt (toBase (fromCSR g) tlc q) q.nodes vs i).via) slots
+
+theorem projected_walk (g : SanguineFair.CSR) (ok : SanguineFair.Shape g)
+    (tlc : Bool) (q : EvalQuery) (vs : List Vertex)
+    (closed : Closed (toBase (fromCSR g) tlc q) q.nodes vs)
+    (roots i j : Nat) (v : Vertex) (get : vs[i]? = some v) (valid : v.state < g.vertices)
+    (xs : List Nat)
+    (walk : SanguineFair.Walk (fairCSR (toBase (fromCSR g) tlc q) q.nodes vs roots) i xs j) :
+    ∃ u, vs[j]? = some u ∧ u.state < g.vertices ∧
+      OriginalWalk g tlc v.state (projectSlots g tlc q vs xs) u.state := by
+  let base := toBase (fromCSR g) tlc q
+  induction xs generalizing i v with
+  | nil =>
+    rw [SanguineFair.Walk] at walk
+    subst j
+    exact ⟨v, get, valid, rfl⟩
+  | cons x xs ih =>
+    rw [SanguineFair.Walk] at walk
+    let edge := storedAt base q.nodes vs x
+    have mem : InCSR base q.nodes vs i edge :=
+      (legal_storage_iff base q.nodes vs roots i walk.1.1 edge).mpr ⟨x, walk.1, rfl⟩
+    obtain ⟨guess, next, _⟩ := native_target _ _ _ closed _ _ get edge mem
+    have out : edge.via ∈ completedOut (fromCSR g) tlc v.state := by
+      obtain ⟨⟨e,k⟩, he, eq⟩ := (inCSR_iff _ _ _ _ _ get edge).mp mem
+      rw [← eq]
+      exact ((productRow_spec _ _ _ _ _).mp he).1
+    have bound := (completed_bounds _ _ (fromCSR_valid g ok) _ valid _ out).2.1
+    obtain ⟨u, last, hu, rest⟩ := ih edge.target ⟨base.target edge.via, some guess⟩
+      next bound walk.2
+    exact ⟨u, last, hu, base.target edge.via, projected_step g ok tlc v.state valid _ out, rest⟩
+
+
+theorem projected_lasso (g : SanguineFair.CSR) (ok : SanguineFair.Shape g)
+    (tlc : Bool) (q : EvalQuery) (lim : Limits) (out : Progress)
+    (run : limitedProduct (toBase (fromCSR g) tlc q) q.nodes lim 0 g.roots g.vertices =
+      some (.ok out))
+    (w : SanguineFair.Witness) (required : List SanguineFair.Row)
+    (pairs : List (SanguineFair.Row × SanguineFair.Row))
+    (checked : SanguineFair.replay
+      (fairCSR (toBase (fromCSR g) tlc q) q.nodes out.queue g.roots) w required pairs = true) :
+    w.root < g.roots ∧ projectSlots g tlc q out.queue w.cycle ≠ [] ∧
+      ∃ u, OriginalWalk g tlc w.root (projectSlots g tlc q out.queue w.stem) u ∧
+        OriginalWalk g tlc u (projectSlots g tlc q out.queue w.cycle) u := by
+  obtain ⟨header, j, stem, cycle, _⟩ :=
+    (SanguineFair.replay_correct _ _ _ _).mp checked
+  have hr : w.root < g.roots := header.2.2.1
+  have full := limitedProduct_success _ _ _ _ _ _ _ run
+  have closed := (explore_success _ _ _ _ _ _ (by intro i hi; omega) full).1
+  have get := placeholder_index _ _ _ _ _ _ full w.root hr
+  obtain ⟨u, hu, bound, path⟩ :=
+    projected_walk g ok tlc q out.queue closed g.roots _ _ _ get
+      (Nat.lt_of_lt_of_le hr ok.1) _ stem
+  obtain ⟨v, hv, _, loop⟩ :=
+    projected_walk g ok tlc q out.queue closed g.roots _ _ u hu bound _ cycle
+  have eq := Option.some.inj (hu.symm.trans hv)
+  subst v
+  refine ⟨hr, ?_, u.state, path, loop⟩
+  simpa [projectSlots, ltlProject] using header.2.2.2
+
+
+/-! Product.explore_loop_spec covers unrestricted traversal. A zero
+Blood budget means unrestricted and the trial counter stays zero. -/
+theorem unlimited_scan (base : LabeledBase) (nodes : List RawNode)
+    (v : Vertex) (ts : List (Nat × Nat)) (p : Progress) :
+    ∃ out, scanLimited base nodes v ⟨0,0,0⟩ ts p = .ok out := by
+  induction ts generalizing p with
+  | nil => exact ⟨p, rfl⟩
+  | cons t ts ih =>
+    rw [scanLimited]
+    by_cases h : trialOK base nodes v t = true
+    · simpa [h, exhausted, bump] using ih
+        ⟨addVertex p.queue (successor base t), p.trials, p.edges + 1⟩
+    · simpa [h, exhausted, bump] using ih p
+
+theorem unlimited_loop (base : LabeledBase) (nodes : List RawNode)
+    (fuel head : Nat) (p : Progress) (reason : LimitReason) :
+    limitedLoop base nodes ⟨0,0,0⟩ fuel head p ≠ some (.error reason) := by
+  induction fuel generalizing head p with
+  | zero => rw [limitedLoop]; split <;> simp
+  | succ fuel ih =>
+    rw [limitedLoop]
+    cases h : p.queue[head]? with
+    | none => simp
+    | some v =>
+      obtain ⟨out, eq⟩ := unlimited_scan base nodes v (candidatePairs base nodes v) p
+      simpa [eq] using ih (head+1) out
+
+theorem unlimited_success (base : LabeledBase) (nodes : List RawNode)
+    (first roots states : Nat) (slice : first + roots ≤ states)
+    (targets : TargetsIn base states) :
+    ∃ out, limitedProduct base nodes ⟨0,0,0⟩ first roots states = some (.ok out) := by
+  obtain ⟨outcome, eq⟩ :=
+    limitedProduct_total base nodes ⟨0,0,0⟩ first roots states slice targets
+  cases outcome with
+  | ok out => exact ⟨out, eq⟩
+  | error reason =>
+    simp only [limitedProduct, ne_eq, not_true_eq_false, false_and, if_false] at eq
+    exact False.elim (unlimited_loop _ _ _ _ _ _ eq)
+
+
+def countedTrials (base : LabeledBase) (nodes : List RawNode) (lim : Limits) (v : Vertex) :=
+  if lim.trials = 0 then 0 else (candidatePairs base nodes v).length
+
+theorem loop_counts (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
+    (fuel head : Nat) (p out : Progress)
+    (run : limitedLoop base nodes lim fuel head p = some (.ok out)) :
+    out.edges = p.edges + (rowsOf base nodes (out.queue.drop head)).flatten.length ∧
+    out.trials = p.trials + ((out.queue.drop head).map (countedTrials base nodes lim)).sum := by
+  induction fuel generalizing head p with
+  | zero =>
+    rw [limitedLoop] at run
+    split at run
+    · rename_i done
+      obtain rfl := Except.ok.inj (Option.some.inj run)
+      simp [done, rowsOf]
+    · contradiction
+  | succ fuel ih =>
+    rw [limitedLoop] at run
+    cases get : p.queue[head]? with
+    | none =>
+      rw [get] at run
+      have eq : p = out := Except.ok.inj (Option.some.inj run)
+      have le := List.getElem?_eq_none_iff.mp get
+      subst out
+      simp [List.drop_eq_nil_of_le le, rowsOf]
+    | some v =>
+      have all := limitedLoop_success base nodes lim (fuel+1) head p out
+        (by rw [limitedLoop]; exact run)
+      obtain ⟨extra, eq⟩ := explore_prefix _ _ _ _ _ _ all
+      have slot : out.queue[head]? = some v := by
+        rw [eq, List.getElem?_append_left (List.getElem?_eq_some_iff.mp get).choose, get]
+      have tail : out.queue.drop head = v :: out.queue.drop (head+1) := by
+        rw [List.drop_eq_getElem_cons (List.getElem?_eq_some_iff.mp slot).choose,
+          (List.getElem?_eq_some_iff.mp slot).choose_spec]
+      rw [get] at run
+      cases hs : scanLimited base nodes v lim (candidatePairs base nodes v) p with
+      | error why => simp [hs] at run
+      | ok next =>
+        simp only [hs] at run
+        obtain ⟨ce,ct⟩ := ih (head+1) next run
+        obtain ⟨_,he,ht⟩ := scanLimited_success _ _ _ _ _ _ _ hs
+        rw [tail]
+        constructor
+        · simp only [rowsOf, List.map_cons, List.flatten_cons, List.length_append, List.length_map,
+            productRow] at ce ⊢
+          rw [ce, he, Nat.add_assoc]
+        · rw [ct, ht, List.map_cons, List.sum_cons, countedTrials]
+          split <;> omega
+
+theorem product_counts (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
+    (first roots states : Nat) (out : Progress)
+    (run : limitedProduct base nodes lim first roots states = some (.ok out)) :
+    out.edges = (fairCSR base nodes out.queue roots).edges ∧
+    out.trials = (out.queue.map (countedTrials base nodes lim)).sum := by
+  unfold limitedProduct at run
+  split at run
+  · contradiction
+  · simpa [fairCSR] using loop_counts _ _ _ _ _ _ _ run
+
+
+/-! The preliminary fair_cycle call uses only completed rows. As in the
+pinned Rows.lean fairness transfer, no tableau choice is required for
+feasibility. In Blood all paths traverse edge IDs, including stutters. -/
+def completedCSR (b : RealInput) (tlc : Bool) (roots : Nat) : SanguineFair.CSR where
+  vertices := b.states
+  edges := (completedRows b tlc).flatten.length
+  roots := roots
+  offsets := rowOffset (completedRows b tlc)
+  targets := fun e => (completedSlot b tlc e).target
+
+theorem completed_shape (b : RealInput) (tlc : Bool) (input : InputOK b)
+    (roots : Nat) (bound : roots ≤ b.states) :
+    SanguineFair.Shape (completedCSR b tlc roots) := by
+  refine ⟨bound, ?_, ?_, ?_, ?_⟩
+  · simp [completedCSR, rowOffset]
+  · have eq : (completedRows b tlc).length = b.states := by simp [completedRows]
+    simpa [eq, completedCSR] using offset_end (completedRows b tlc)
+  · intro i hi
+    change rowOffset (completedRows b tlc) i ≤ rowOffset (completedRows b tlc) (i+1)
+    rw [offset_step _ _ _ (completed_get b tlc i hi)]
+    exact Nat.le_add_right _ _
+  · intro e he
+    change e < (completedRows b tlc).flatten.length at he
+    have mem : completedSlot b tlc e ∈ (completedRows b tlc).flatten := by
+      rw [completedSlot, List.getElem?_eq_getElem he]
+      exact List.getElem_mem he
+    obtain ⟨row, hr, ha⟩ := List.mem_flatten.mp mem
+    obtain ⟨s, hs, rfl⟩ := List.mem_map.mp hr
+    have lt := List.mem_range.mp hs
+    obtain ⟨j, hj, eq⟩ := (completed_slot_iff b tlc s lt _).mpr ha
+    change (completedSlot b tlc e).target < b.states
+    rw [← eq]
+    exact (completed_bounds b tlc input s lt j hj).2.1
+
+theorem completed_legal (b : RealInput) (tlc : Bool) (input : InputOK b)
+    (roots : Nat) (bound : roots ≤ b.states) (s e : Nat) (hs : s < b.states) :
+    SanguineFair.Legal (completedCSR b tlc roots) s e ↔ e ∈ completedOut b tlc s := by
+  rw [SanguineFair.legal_iff_row _ (completed_shape b tlc input roots bound) _ _ hs]
+  change (rowOffset (completedRows b tlc) s ≤ e ∧
+    e < rowOffset (completedRows b tlc) (s+1)) ↔ _
+  rw [offset_step _ _ _ (completed_get b tlc s hs)]
+  constructor
+  · rintro ⟨lo, hi⟩
+    exact List.mem_map.mpr ⟨e - rowOffset (completedRows b tlc) s,
+      List.mem_range.mpr (by omega), Nat.add_sub_of_le lo⟩
+  · intro mem
+    obtain ⟨j, hj, rfl⟩ := List.mem_map.mp mem
+    have lt := List.mem_range.mp hj
+    omega
+
+
+def fairSlots (g : SanguineFair.CSR) (required : List SanguineFair.Row)
+    (pairs : List (SanguineFair.Row × SanguineFair.Row)) :=
+  ∃ s e : Nat → Nat, s 0 < g.roots ∧
+    (∀ t, SanguineFair.Legal g (s t) (e t) ∧ g.targets (e t) = s (t+1)) ∧
+    slotAcceptance e required pairs
+
+def baseEdge (b : RealInput) (tlc : Bool) (e : Nat) : StoredEdge :=
+  ⟨(completedSlot b tlc e).target, e, 0⟩
+
+theorem feasible_iff (b : RealInput) (tlc : Bool) (input : InputOK b)
+    (roots : Nat) (bound : roots ≤ b.states) (q : EvalQuery) (f : FairInput) :
+    fairSlots (completedCSR b tlc roots)
+      (requiredRows b tlc [] f (baseEdge b tlc)) (strongPairs b tlc f (baseEdge b tlc)) ↔
+    ∃ s e, s 0 < roots ∧ BaseWalk (toBase b tlc q) s e ∧ fairRun (baseLabels b tlc) f s e := by
+  have equivalence (s e : Nat → Nat) (lt : ∀ t, s t < b.states)
+      (path : BaseWalk (toBase b tlc q) s e) :
+      slotAcceptance e (requiredRows b tlc [] f (baseEdge b tlc))
+        (strongPairs b tlc f (baseEdge b tlc)) ↔ fairRun (baseLabels b tlc) f s e := by
+    have src : ∀ t, (completedSlot b tlc (baseEdge b tlc (e t)).via).source = s t :=
+      fun t => (completed_bounds b tlc input _ (lt t) _ (path t).1).1
+    rw [slotAcceptance_iff b tlc [] f _ _ s src,
+      lift_fair_iff (baseLabels b tlc) f s e _ (fun _ => rfl)]
+    simp [storedJustice, justiceIds]
+  constructor
+  · rintro ⟨s,e,root,walk,accepted⟩
+    have lt : ∀ t, s t < b.states := fun t => (walk t).1.1
+    have path : BaseWalk (toBase b tlc q) s e := fun t =>
+      ⟨(completed_legal b tlc input roots bound _ _ (lt t)).mp (walk t).1, (walk t).2⟩
+    exact ⟨s,e,root,path,(equivalence s e lt path).mp accepted⟩
+  · rintro ⟨s,e,root,path,fair⟩
+    have lt (t : Nat) : s t < b.states := by
+      induction t with
+      | zero => exact Nat.lt_of_lt_of_le root bound
+      | succ t ih =>
+        rw [← (path t).2]
+        exact (completed_bounds b tlc input _ ih _ (path t).1).2.1
+    exact ⟨s,e,root,fun t =>
+      ⟨(completed_legal b tlc input roots bound _ _ (lt t)).mpr (path t).1, (path t).2⟩,
+      (equivalence s e lt path).mpr fair⟩
+
+theorem product_fairSlots_iff (b : RealInput) (tlc : Bool) (q : EvalQuery) (vs : List Vertex)
+    (f : FairInput) (roots : Nat) :
+    fairSlots (fairCSR (toBase b tlc q) q.nodes vs roots)
+      (requiredRows b tlc q.nodes f (storedAt (toBase b tlc q) q.nodes vs))
+      (strongPairs b tlc f (storedAt (toBase b tlc q) q.nodes vs)) ↔
+      ∃ r, r < roots ∧ slotAcceptsAt b tlc q vs f roots r := by
+  constructor
+  · rintro ⟨s,e,hr,walk,accepted⟩
+    exact ⟨s 0,hr,s,e,⟨rfl,walk⟩,accepted⟩
+  · rintro ⟨r,hr,s,e,⟨eq,walk⟩,accepted⟩
+    exact ⟨s,e,eq.symm ▸ hr,walk,accepted⟩
+
+
+def violates (b : RealInput) (tlc : Bool) (q : EvalQuery) (f : FairInput) (roots : Nat) :=
+  ∃ s e, s 0 < roots ∧ fairRun (baseLabels b tlc) f s e ∧
+    BaseWalk (toBase b tlc q) s e ∧
+    ¬ semantic (asStreams (fun t => (toBase b tlc q).atom (s t)))
+      (asStreams (fun t => (toBase b tlc q).step (e t))) q.nodes (q.nodes.length - 1) 0
+
+def productAccepts (b : RealInput) (tlc : Bool) (q : EvalQuery) (f : FairInput)
+    (roots : Nat) (vs : List Vertex) :=
+  fairSlots (fairCSR (toBase b tlc q) q.nodes vs roots)
+    (requiredRows b tlc q.nodes f (storedAt (toBase b tlc q) q.nodes vs))
+    (strongPairs b tlc f (storedAt (toBase b tlc q) q.nodes vs))
+
+theorem productAccepts_iff (b : RealInput) (tlc : Bool) (input : InputOK b)
+    (q : EvalQuery) (f : FairInput) (lim : Limits) (roots : Nat) (bound : roots ≤ b.states)
+    (valid : ValidEval b.states b.count q) (ok : combinations q.nodes ≠ 0)
+    (out : Progress)
+    (run : limitedProduct (toBase b tlc q) q.nodes lim 0 roots b.states = some (.ok out)) :
+    productAccepts b tlc q f roots out.queue ↔ violates b tlc q f roots := by
+  unfold productAccepts
+  rw [product_fairSlots_iff]
+  have rooted := rooted_slots_iff b tlc input q f lim 0 roots (by omega) valid ok out run
+  constructor
+  · rintro ⟨r, hr, accept⟩
+    obtain ⟨s,e,eq,h⟩ := (rooted r hr).mp accept
+    exact ⟨s,e,by omega,h⟩
+  · rintro ⟨s,e,hr,h⟩
+    exact ⟨s 0,hr,(rooted _ hr).mpr ⟨s,e,rfl,h⟩⟩
+
+theorem no_product_acceptance_iff (b : RealInput) (tlc : Bool) (input : InputOK b)
+    (q : EvalQuery) (f : FairInput) (lim : Limits) (roots : Nat) (bound : roots ≤ b.states)
+    (valid : ValidEval b.states b.count q) (ok : combinations q.nodes ≠ 0)
+    (out : Progress)
+    (run : limitedProduct (toBase b tlc q) q.nodes lim 0 roots b.states = some (.ok out)) :
+    (¬ productAccepts b tlc q f roots out.queue) ↔
+    ∀ s e, s 0 < roots → fairRun (baseLabels b tlc) f s e →
+      BaseWalk (toBase b tlc q) s e →
+      semantic (asStreams (fun t => (toBase b tlc q).atom (s t)))
+        (asStreams (fun t => (toBase b tlc q).step (e t))) q.nodes (q.nodes.length - 1) 0 := by
+  rw [productAccepts_iff b tlc input q f lim roots bound valid ok out run]
+  constructor
+  · intro no s e hr fair walk
+    exact Classical.byContradiction fun bad => no ⟨s,e,hr,fair,walk,bad⟩
+  · rintro universal ⟨s,e,hr,fair,walk,bad⟩
+    exact bad (universal s e hr fair walk)
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -2928,5 +3305,21 @@ theorem rooted_slots_iff (b : RealInput) (tlc : Bool) (input : InputOK b)
 #print axioms slotAcceptsAt_iff
 #print axioms successful_shape
 #print axioms rooted_slots_iff
+#print axioms fromCSR_exact
+#print axioms fromCSR_valid
+#print axioms projected_step
+#print axioms projected_walk
+#print axioms projected_lasso
+#print axioms unlimited_scan
+#print axioms unlimited_loop
+#print axioms unlimited_success
+#print axioms loop_counts
+#print axioms product_counts
+#print axioms completed_shape
+#print axioms completed_legal
+#print axioms feasible_iff
+#print axioms product_fairSlots_iff
+#print axioms productAccepts_iff
+#print axioms no_product_acceptance_iff
 
 end SanguineLTL
