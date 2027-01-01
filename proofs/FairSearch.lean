@@ -2431,6 +2431,245 @@ theorem fair_search_total (g : CSR) (shape : Shape g) (required : List Row)
   obtain ⟨answer,run,iffRun⟩ := search_exact g shape _ index rounds required pairs
   exact ⟨rounds,answer,run,iffRun,iffRun.trans (fair_lasso_iff g required pairs)⟩
 
+/-- Reverse flood on the transpose index. The filtered predecessor row
+keeps precisely those slots whose source was unassigned on entry to this
+flood. Admission additionally checks the queue to model assignments made
+since the seed was chosen. -/
+def predGraph (g : CSR) (log : List (Nat × Nat)) : CSR :=
+  {g with targets := (buildRev g log).src}
+
+def predSlots (g : CSR) (log : List (Nat × Nat)) (k : Row) (pending : Nat → Prop)
+    [DecidablePred pending] (v : Nat) :=
+  (incoming g v log).filter fun e => k e && decide (pending ((buildRev g log).src e))
+
+theorem pred_exact {g : CSR} {log : List (Nat × Nat)} (rows : VisitedRows g log)
+    (k : Row) (pending : Nat → Prop) [DecidablePred pending]
+    (valid : ∀ u, pending u → RootReach g u) (u v : Nat) :
+    (∃ e ∈ predSlots g log k pending v, (predGraph g log).targets e = u) ↔
+      pending u ∧ ∃ e, Legal g u e ∧ k e = true ∧ g.targets e = v := by
+  constructor
+  · rintro ⟨e,mem,same⟩
+    obtain ⟨slot,h⟩ := List.mem_filter.mp mem
+    rw [Bool.and_eq_true,decide_eq_true_eq] at h
+    obtain ⟨_,leg,target⟩ := (reverse_row rows v).2 e |>.mp slot
+    change (buildRev g log).src e = u at same
+    subst u
+    exact ⟨h.2,e,leg,h.1,target⟩
+  · rintro ⟨hu,e,leg,he,target⟩
+    have same := buildRev_index rows u e (valid u hu) leg
+    refine ⟨e,List.mem_filter.mpr ⟨?_,?_⟩,same⟩
+    · apply ((reverse_row rows v).2 e).mpr
+      rw [same]
+      exact ⟨valid u hu,leg,target⟩
+    · simp [same,he,hu]
+
+inductive FloodQueue (g : CSR) (log : List (Nat × Nat)) (k : Row)
+    (pending : Nat → Prop) [DecidablePred pending] (s : Nat) :
+    List Nat → List Nat → Prop where
+  | seed : FloodQueue g log k pending s [] [s]
+  | step {done v todo} : FloodQueue g log k pending s done (v::todo) →
+      FloodQueue g log k pending s (done ++ [v])
+        (admitTargets (predGraph g log) (done ++ [v]) (predSlots g log k pending v) todo)
+
+structure FloodInv (g : CSR) (k : Row) (pending : Nat → Prop) (s : Nat)
+    (done todo : List Nat) : Prop where
+  unique : (done ++ todo).Nodup
+  seed : s ∈ done ++ todo
+  valid : ∀ v ∈ done ++ todo, pending v ∧ ReverseMember g k pending s v
+  closed : ∀ v ∈ done, ∀ u e, pending u → Legal g u e → k e = true →
+    g.targets e = v → u ∈ done ++ todo
+
+theorem flood_inv {g : CSR} {log : List (Nat × Nat)} (rows : VisitedRows g log)
+    {k : Row} {pending : Nat → Prop} [DecidablePred pending] {s : Nat}
+    (valid : ∀ u, pending u → RootReach g u) (seed : pending s)
+    {done todo : List Nat} (trace : FloodQueue g log k pending s done todo) :
+    FloodInv g k pending s done todo := by
+  induction trace with
+  | seed =>
+    refine ⟨by simp,by simp,?_,by simp⟩
+    intro v hv
+    have eq : v = s := List.mem_singleton.mp hv
+    subst v
+    exact ⟨seed,.seed⟩
+  | @step done v todo _ ih =>
+    have order : (done ++ [v]) ++ todo = done ++ (v::todo) := by simp
+    have visited := (ih.valid v (by simp)).2
+    have mem (u : Nat) : u ∈ (done ++ [v]) ++ admitTargets (predGraph g log)
+        (done ++ [v]) (predSlots g log k pending v) todo ↔
+        u ∈ done ++ (v::todo) ∨
+        pending u ∧ ∃ e, Legal g u e ∧ k e = true ∧ g.targets e = v := by
+      rw [admissions,order,pred_exact rows k pending valid u v]
+    refine ⟨admit_nodup _ _ _ _ (by rw [order];exact ih.unique),
+      (mem s).mpr (.inl ih.seed),?_,?_⟩
+    · intro u hu
+      rcases (mem u).mp hu with old | ⟨h,e,leg,ke,target⟩
+      · exact ih.valid u old
+      · exact ⟨h,.via h leg ke (by rw [target];exact visited)⟩
+    · intro x hx u e h leg ke target
+      apply (mem u).mpr
+      rcases List.mem_append.mp hx with old | same
+      · exact .inl (ih.closed x old u e h leg ke target)
+      · exact .inr ⟨h,e,leg,ke,target.trans (List.mem_singleton.mp same)⟩
+
+theorem flood_done {g : CSR} {log : List (Nat × Nat)} (rows : VisitedRows g log)
+    {k : Row} {pending : Nat → Prop} [DecidablePred pending] {s : Nat}
+    (valid : ∀ u, pending u → RootReach g u) (seed : pending s)
+    {done : List Nat} (trace : FloodQueue g log k pending s done []) :
+    ∀ u, u ∈ done ↔ ReverseMember g k pending s u := by
+  have inv := flood_inv rows valid seed trace
+  intro u
+  constructor
+  · intro h
+    exact (inv.valid _ (List.mem_append.mpr (.inl h))).2
+  · intro visit
+    induction visit with
+    | seed => simpa using inv.seed
+    | @via u e hu he ke _ ih =>
+      simpa using inv.closed _ ih u e hu he ke rfl
+
+theorem flood_finishes {g : CSR} (shape : Shape g) {log : List (Nat × Nat)}
+    (rows : VisitedRows g log) {k : Row} {pending : Nat → Prop} [DecidablePred pending]
+    {s : Nat} (valid : ∀ u, pending u → RootReach g u) (seed : pending s)
+    (fuel : Nat) {done todo : List Nat} (trace : FloodQueue g log k pending s done todo)
+    (bound : g.vertices ≤ done.length + fuel) :
+    ∃ members, FloodQueue g log k pending s members [] := by
+  induction fuel generalizing done todo with
+  | zero =>
+    have inv := flood_inv rows valid seed trace
+    have sub : done ++ todo ⊆ List.range g.vertices := fun v h =>
+      List.mem_range.mpr (root_bound shape v (valid v (inv.valid v h).1))
+    have le := inv.unique.length_le_of_subset sub
+    rw [List.length_append,List.length_range] at le
+    have empty : todo = [] := List.length_eq_zero_iff.mp (by omega)
+    subst todo
+    exact ⟨done,trace⟩
+  | succ n ih =>
+    cases todo with
+    | nil => exact ⟨done,trace⟩
+    | cons v rest =>
+      apply ih (FloodQueue.step trace)
+      simp only [List.length_append,List.length_cons,List.length_nil]
+      omega
+
+theorem concrete_flood {g : CSR} (shape : Shape g) {log : List (Nat × Nat)}
+    (rows : VisitedRows g log) {k : Row} {pending : Nat → Prop} [DecidablePred pending]
+    {s : Nat} (valid : ∀ u, pending u → RootReach g u) (seed : pending s)
+    (closed : ∀ u v, pending u → KeepReach g k u v → pending v)
+    (rank : Nat → Nat) (boundary : PopBoundary g k rank)
+    (last : ∀ u, pending u → u ≠ s → rank u < rank s) :
+    ∃ members, FloodQueue g log k pending s members [] ∧ members.Nodup ∧
+      ∀ u, u ∈ members ↔ pending u ∧ SameSCC g k s u := by
+  obtain ⟨members,trace⟩ := flood_finishes shape rows (k := k) valid seed g.vertices
+    FloodQueue.seed (by simp)
+  have inv := flood_inv rows valid seed trace
+  refine ⟨members,trace,by simpa using inv.unique,?_⟩
+  intro u
+  constructor
+  · intro mem
+    have facts := inv.valid u (List.mem_append.mpr (.inl mem))
+    exact ⟨facts.1,(reverse_component rank boundary pending closed valid s last u facts.1).mp
+      ((reverse_flood_iff closed facts.1).mp facts.2)⟩
+  · intro h
+    exact (flood_done rows valid seed trace u).mpr ((reverse_flood_iff closed h.1).mpr h.2.2)
+
+/-- Expose the difference between a snapshot proof and the Blood loop.
+This scan reads the current mask for every component, even after earlier
+components have changed it. Its result retains the actual selected list. -/
+structure LiveResult where
+  result : ScanResult
+  selected : Option (Nat × List Nat)
+
+def liveScan (g : CSR) (lab : Nat → Nat) (members : Nat → List Nat)
+    (required : List Row) (pairs : List (Row × Row)) :
+    List Nat → Row → LiveResult
+  | [], live => ⟨⟨false,false,live⟩,none⟩
+  | c::cs, live =>
+    let inside := collectInside g live lab c (members c)
+    match classify inside required pairs with
+    | .skip => liveScan g lab members required pairs cs live
+    | .accept => ⟨⟨true,false,live⟩,some (c,chooseEdges inside required pairs)⟩
+    | .cut =>
+      let next := liveScan g lab members required pairs cs (prunePairs inside live pairs)
+      ⟨⟨next.result.accepted,true,next.result.live⟩,next.selected⟩
+
+structure Layout {g : CSR} {entry : Row} (r : Round g entry) where
+  members : Nat → List Nat
+  exact : ∀ c u, u ∈ members c ↔ RootReach g u ∧ r.partition.label u = c
+  order : r.ids.Nodup
+  rows : ∀ c, r.rows c = collectInside g entry r.partition.label c (members c)
+
+def FreshRows {g : CSR} {entry : Row} (r : Round g entry)
+    (ids : List Nat) (live : Row) : Prop :=
+  ∀ c ∈ ids, ∀ u e, r.partition.label u = c → Legal g u e → live e = entry e
+
+theorem live_inside {g : CSR} {entry : Row} {r : Round g entry} (layout : Layout r)
+    {c : Nat} {cs : List Nat} {live : Row} (fresh : FreshRows r (c::cs) live) :
+    collectInside g live r.partition.label c (layout.members c) = r.rows c := by
+  rw [layout.rows c]
+  exact collect_unchanged g entry live r.partition.label c (layout.members c)
+    (fun u hu e leg => fresh c (by simp) u e ((layout.exact c u).mp hu).2 leg)
+
+theorem live_scan_exact {g : CSR} (shape : Shape g) {entry : Row} {r : Round g entry}
+    (layout : Layout r) (required : List Row) (pairs : List (Row × Row))
+    (ids : List Nat) (live : Row) (nd : ids.Nodup) (fresh : FreshRows r ids live) :
+    let out := liveScan g r.partition.label layout.members required pairs ids live
+    out.result = sweep r.rows required pairs ids live ∧
+    (out.result.accepted = true → ∃ c ∈ ids,
+      classify (r.rows c) required pairs = .accept ∧
+      out.selected = some (c,chooseEdges (r.rows c) required pairs)) := by
+  induction ids generalizing live with
+  | nil => exact ⟨rfl,fun h => by cases h⟩
+  | cons c cs ih =>
+    obtain ⟨unique,rest⟩ := List.nodup_cons.mp nd
+    have tail : FreshRows r cs live :=
+      fun d hd => fresh d (List.mem_cons.mpr (.inr hd))
+    dsimp only
+    rw [liveScan,sweep]
+    simp only [live_inside layout fresh]
+    cases hd : classify (r.rows c) required pairs with
+    | skip =>
+      obtain ⟨eq,select⟩ := ih live rest tail
+      refine ⟨eq,?_⟩
+      intro h
+      obtain ⟨d,mem,ok,pick⟩ := select h
+      exact ⟨d,List.mem_cons.mpr (.inr mem),ok,pick⟩
+    | accept => exact ⟨rfl,fun _ => ⟨c,by simp,hd,rfl⟩⟩
+    | cut =>
+      have clean : FreshRows r cs (prunePairs (r.rows c) live pairs) := by
+        intro d hd' u e lab leg
+        have foreign : r.partition.label u ≠ c := by
+          intro eq
+          exact unique ((lab.symm.trans eq) ▸ hd')
+        exact (prune_foreign shape r c u e pairs live foreign leg).trans
+          (tail d hd' u e lab leg)
+      obtain ⟨eq,select⟩ := ih _ rest clean
+      constructor
+      · simp only [eq]
+      · intro h
+        obtain ⟨d,mem,ok,pick⟩ := select h
+        exact ⟨d,List.mem_cons.mpr (.inr mem),ok,pick⟩
+
+theorem layout_total (g : CSR) (shape : Shape g) (k : Row) :
+    ∃ r : Round g k, Nonempty (Layout r) := by
+  obtain ⟨done,lab,trace,full,pass,mapped,exactLabels⟩ := kosaraju_total g shape k
+  let members := fun c => done.filter (fun u => decide (lab u = c))
+  let ids := done.reverse.filter (fun u => decide (lab u = u))
+  let rows := fun c => collectInside g k lab c (members c)
+  have membership : ∀ c u, u ∈ members c ↔ RootReach g u ∧ lab u = c := by
+    intro c u
+    simp only [members,List.mem_filter,decide_eq_true_eq,full]
+  have captured : ∀ c e, e ∈ rows c ↔ Internal g k lab c e :=
+    fun c e => inside_exact (members c) (membership c) e
+  have covers : ∀ c e, e ∈ rows c → c ∈ ids := by
+    intro c e he
+    obtain ⟨u,hu,_,_,eq,_⟩ := (captured c e).mp he
+    subst c
+    exact List.mem_filter.mpr ⟨List.mem_reverse.mpr ((full _).mpr (mapped u hu)),
+      decide_eq_true (seed_fixed pass u hu)⟩
+  have nd : done.Nodup := by simpa [stackIds] using cursor_unique trace
+  exact ⟨⟨⟨lab,exactLabels⟩,ids,rows,captured,covers⟩,
+    ⟨⟨members,membership,(reversed_unique done nd).filter _,fun _ => rfl⟩⟩⟩
+
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
 #print axioms row_recurrence
@@ -2541,4 +2780,12 @@ theorem fair_search_total (g : CSR) (shape : Shape g) (required : List Row)
 #print axioms kosaraju_total
 #print axioms round_total
 #print axioms fair_search_total
+#print axioms pred_exact
+#print axioms flood_inv
+#print axioms flood_done
+#print axioms flood_finishes
+#print axioms concrete_flood
+#print axioms live_inside
+#print axioms live_scan_exact
+#print axioms layout_total
 end SanguineFairSearch
