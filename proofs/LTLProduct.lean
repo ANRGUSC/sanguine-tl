@@ -1714,7 +1714,7 @@ def rowOffset {α : Type} (rows : List (List α)) (i : Nat) :=
 theorem offset_step {α : Type} (rows : List (List α)) (i : Nat) (row : List α)
     (get : rows[i]? = some row) :
     rowOffset rows (i+1) = rowOffset rows i + row.length := by
-  simp [rowOffset, List.take_succ, get]
+  simp [rowOffset, List.take_add_one, get]
 
 theorem offset_end {α : Type} (rows : List (List α)) :
     rowOffset rows rows.length = rows.flatten.length := by
@@ -1778,6 +1778,107 @@ theorem stored_target_exact (base : LabeledBase) (nodes : List RawNode) (q : Lis
   have ht := closed v mem t trial
   exact List.getElem?_eq_some_iff.mpr
     ⟨List.idxOf_lt_length_of_mem ht, List.getElem_idxOf (List.idxOf_lt_length_of_mem ht)⟩
+
+theorem csr_decode {α : Type} (rows : List (List α)) (i : Nat) (row : List α)
+    (get : rows[i]? = some row) (x : α) :
+    (∃ j, rowOffset rows i ≤ j ∧ j < rowOffset rows (i+1) ∧ rows.flatten[j]? = some x) ↔
+      x ∈ row := by
+  rw [offset_step rows i row get]
+  constructor
+  · rintro ⟨j, lo, hi, hx⟩
+    have lt : j - rowOffset rows i < row.length := by omega
+    have eq := csr_exact rows i row get _ lt
+    rw [Nat.add_sub_of_le lo, hx] at eq
+    exact List.mem_of_getElem? eq.symm
+  · intro h
+    obtain ⟨k, hk⟩ := List.mem_iff_getElem?.mp h
+    have lt := (List.getElem?_eq_some_iff.mp hk).choose
+    exact ⟨rowOffset rows i + k, by omega, by omega, (csr_exact rows i row get k lt).trans hk⟩
+
+def InCSR (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (i : Nat) (edge : StoredEdge) : Prop :=
+  let rows := rowsOf base nodes q
+  ∃ j, rowOffset rows i ≤ j ∧ j < rowOffset rows (i+1) ∧ rows.flatten[j]? = some edge
+
+theorem inCSR_iff (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (i : Nat) (v : Vertex) (get : q[i]? = some v) (edge : StoredEdge) :
+    InCSR base nodes q i edge ↔
+      ∃ t ∈ productRow base nodes v, encodeEdge base nodes q v t = edge := by
+  exact (csr_decode _ _ _ (rowsOf_exact base nodes q i v get) edge).trans List.mem_map
+
+theorem encoded_injective (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (closed : Closed base nodes q) (v : Vertex) (mem : v ∈ q)
+    (t u : Nat × Nat) (ht : t ∈ productRow base nodes v)
+    (hu : u ∈ productRow base nodes v)
+    (eq : encodeEdge base nodes q v t = encodeEdge base nodes q v u) : t = u := by
+  have h := stored_target_exact base nodes q closed v mem t ht
+  rw [eq, stored_target_exact base nodes q closed v mem u hu] at h
+  apply Prod.ext
+  · exact congrArg StoredEdge.via eq
+  · exact Option.some.inj (congrArg Vertex.expected (Option.some.inj h).symm)
+
+/-- A transition can be reconstructed from its row, its completed-edge
+identity and the destination's expected word. The concrete justice label
+is preserved even when several transitions share a destination state. -/
+theorem inCSR_trial_iff (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (closed : Closed base nodes q) (i : Nat) (v : Vertex)
+    (get : q[i]? = some v) (e g : Nat) :
+    (∃ edge, InCSR base nodes q i edge ∧ edge.via = e ∧
+      q[edge.target]? = some (successor base (e,g)) ∧
+      edge.justice = justiceWord nodes (evalValues (base.atom v.state) (base.step e) nodes g)) ↔
+      (e,g) ∈ productRow base nodes v := by
+  have mem := List.mem_of_getElem? get
+  constructor
+  · rintro ⟨edge, he, via, target, _⟩
+    obtain ⟨⟨a,b⟩, h, rfl⟩ := (inCSR_iff base nodes q i v get edge).mp he
+    rw [stored_target_exact base nodes q closed v mem (a,b) h] at target
+    have eq : b = g := Option.some.inj (congrArg Vertex.expected (Option.some.inj target))
+    change a = e at via
+    subst a
+    subst b
+    exact h
+  · intro h
+    exact ⟨encodeEdge base nodes q v (e,g),
+      (inCSR_iff _ _ _ _ _ get _).mpr ⟨(e,g), h, rfl⟩, rfl,
+      stored_target_exact _ _ _ closed v mem _ h, rfl⟩
+
+def CSRWalk (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (s e g : Nat → Nat) : Prop :=
+  ∀ t, ∃ i edge, q[i]? = some (projectedVertex s g t) ∧
+    InCSR base nodes q i edge ∧ edge.via = e t ∧
+    q[edge.target]? = some (projectedVertex s g (t+1)) ∧
+    edge.justice = justiceWord nodes
+      (evalValues (base.atom (s t)) (base.step (e t)) nodes (g t))
+
+theorem row_walk_stored (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (closed : Closed base nodes q) (s e g : Nat → Nat)
+    (init : (⟨s 0, none⟩ : Vertex) ∈ q) :
+    CSRWalk base nodes q s e g ↔ RowWalk base nodes s e g := by
+  constructor
+  · intro run t
+    obtain ⟨i, edge, get, he, via, target, _⟩ := run t
+    obtain ⟨⟨a,b⟩, h, rfl⟩ := (inCSR_iff _ _ _ _ _ get edge).mp he
+    rw [stored_target_exact base nodes q closed _ (List.mem_of_getElem? get) _ h] at target
+    have eq : b = g t := Option.some.inj (congrArg Vertex.expected (Option.some.inj target))
+    change a = e t at via
+    subst a
+    subst b
+    exact ⟨h, Option.some.inj target⟩
+  · intro run
+    have allMem : ∀ t, projectedVertex s g t ∈ q := by
+      intro t
+      induction t with
+      | zero => exact init
+      | succ t ih =>
+        rw [← (run t).2]
+        exact closed _ ih _ (run t).1
+    intro t
+    obtain ⟨i, get⟩ := List.mem_iff_getElem?.mp (allMem t)
+    obtain ⟨edge, he, via, target, hits⟩ :=
+      (inCSR_trial_iff base nodes q closed _ _ get (e t) (g t)).mpr (run t).1
+    rw [(run t).2] at target
+    rw [projected_state] at hits
+    exact ⟨i, edge, get, he, via, target, hits⟩
 
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
@@ -1885,5 +1986,10 @@ theorem stored_target_exact (base : LabeledBase) (nodes : List RawNode) (q : Lis
 #print axioms rowsOf_exact
 #print axioms csr_slot_exact
 #print axioms stored_target_exact
+#print axioms csr_decode
+#print axioms inCSR_iff
+#print axioms encoded_injective
+#print axioms inCSR_trial_iff
+#print axioms row_walk_stored
 
 end SanguineLTL
