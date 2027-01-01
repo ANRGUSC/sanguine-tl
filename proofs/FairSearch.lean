@@ -3069,6 +3069,70 @@ theorem witness_output_total {g : CSR} (shape : Shape g) {src parent : Nat → N
   have sound := witness_output_sound required pairs ok output
   exact ⟨w,output,sound,replay_accepting_run_exact _ _ _ _ sound⟩
 
+/-- Retain the accepting round and exact list handed to fair_witness,
+including cases where previous rounds removed some edges. -/
+def Dispatch {g : CSR} (rounds : ∀ k, Round g k)
+    (layouts : ∀ k, Layout (rounds k)) (required : List Row) (pairs : List (Row × Row))
+    (key : Row) (id : Nat) : Nat → Row → Prop
+  | 0, _ => False
+  | n+1, entry =>
+    let r := rounds entry
+    let out := liveScan g r.partition.label (layouts entry).members required pairs r.ids entry
+    if out.result.accepted then
+      key = entry ∧ id ∈ r.ids ∧ classify (r.rows id) required pairs = .accept ∧
+        out.selected = some (id,chooseEdges (r.rows id) required pairs)
+    else out.result.changed = true ∧
+      Dispatch rounds layouts required pairs key id n out.result.live
+
+theorem dispatch_iff {g : CSR} (shape : Shape g) (rounds : ∀ k, Round g k)
+    (layouts : ∀ k, Layout (rounds k)) (required : List Row) (pairs : List (Row × Row))
+    (fuel : Nat) (entry : Row) :
+    liveIterate g rounds layouts required pairs fuel entry = some true ↔
+      ∃ key id, Dispatch rounds layouts required pairs key id fuel entry ∧
+        classify ((rounds key).rows id) required pairs = .accept := by
+  induction fuel generalizing entry with
+  | zero => simp [liveIterate,Dispatch]
+  | succ n ih =>
+    let r := rounds entry
+    let out := liveScan g r.partition.label (layouts entry).members required pairs r.ids entry
+    have outEq : liveScan g (rounds entry).partition.label (layouts entry).members required pairs (rounds entry).ids entry = out := rfl
+    by_cases h : out.result.accepted = true
+    · obtain ⟨id,mem,ok,pick⟩ := (live_scan_exact shape (layouts entry) required pairs
+        r.ids entry (layouts entry).order (fun _ _ _ _ _ _ => rfl)).2 h
+      constructor
+      · intro _
+        refine ⟨entry,id,?_,ok⟩
+        simp only [Dispatch,outEq,h,ite_true]
+        exact ⟨rfl,mem,ok,pick⟩
+      · intro _
+        simp only [liveIterate,outEq,h,ite_true]
+    · by_cases changed : out.result.changed = true
+      · simp only [liveIterate,Dispatch,outEq,h,changed,ite_false,ite_true,true_and,ih]
+      · simp [liveIterate,Dispatch,outEq,h,changed]
+
+theorem live_witness_exact {g : CSR} (shape : Shape g) {src parent : Nat → Nat}
+    (index : SourceIndex g src) {done : List Nat} (queue : ParentQueue g done [] parent)
+    (rounds : ∀ k, Round g k) (layouts : ∀ k, Layout (rounds k))
+    (required : List Row) (pairs : List (Row × Row)) :
+    (∃ run : Run g, AcceptRun run required pairs) ↔
+      ∃ key id w, Dispatch rounds layouts required pairs key id (g.edges+1) (fun _ => true) ∧
+        classify ((rounds key).rows id) required pairs = .accept ∧
+        WitnessOutput (frozenComponent (rounds key).partition id ((rounds key).rows id)
+          src index ((rounds key).captured id)) parent done
+          (chooseEdges ((rounds key).rows id) required pairs) w := by
+  constructor
+  · intro existsRun
+    obtain ⟨answer,run,exactRun,_⟩ := live_search_exact g shape rounds layouts required pairs
+    rw [exactRun.mpr existsRun] at run
+    obtain ⟨key,id,send,ok⟩ := (dispatch_iff shape rounds layouts required pairs _ _).mp run
+    obtain ⟨w,out,_,_⟩ :=
+      witness_output_total shape index queue (rounds key) id required pairs ok
+    exact ⟨key,id,w,send,ok,out⟩
+  · rintro ⟨key,id,w,_,ok,out⟩
+    have valid := witness_output_sound required pairs ok out
+    obtain ⟨run,fair,_,_⟩ := replay_accepting_run_exact _ _ _ _ valid
+    exact ⟨run,fair⟩
+
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
 #print axioms row_recurrence
@@ -3206,4 +3270,6 @@ theorem witness_output_total {g : CSR} (shape : Shape g) {src parent : Nat → N
 #print axioms emit_sound
 #print axioms witness_output_sound
 #print axioms witness_output_total
+#print axioms dispatch_iff
+#print axioms live_witness_exact
 end SanguineFairSearch
