@@ -2050,4 +2050,108 @@ theorem complete_rows [DecidableEq S] {m : Callbacks S A} {lim : Limits}
 #print axioms rows_append
 #print axioms bfs_rows
 #print axioms complete_rows
+
+theorem pad_preserve (n : Nat) (b : EdgeBuffer A) :
+    ∀ i x, at? b.offsets i = some x → at? (padRows n b).offsets i = some x := by
+  induction n generalizing b with
+  | zero => exact fun _ _ h => h
+  | succ n ih =>
+    intro i x h
+    exact ih (closeRow b) i x (at_append_some [b.targets.length] h)
+
+theorem pad_suffix (n : Nat) (b : EdgeBuffer A) :
+    ∀ k, k < n → at? (padRows n b).offsets (b.offsets.length+k) = some b.targets.length := by
+  induction n generalizing b with
+  | zero => intro k hk; omega
+  | succ n ih =>
+    intro k hk
+    cases k with
+    | zero =>
+      exact pad_preserve n (closeRow b) _ _ (at_append_new b.offsets b.targets.length)
+    | succ k =>
+      have len : b.offsets.length+(k+1) = (closeRow b).offsets.length+k := by
+        simp only [closeRow,List.length_append,List.length_cons,List.length_nil]
+        omega
+      rw [len]
+      exact ih (closeRow b) k (by omega)
+
+theorem padded_rows {m : Callbacks S A} {b : AdmissionBuffer S A} {head : Nat}
+    (count : b.edges.offsets.length = head+1)
+    (last : at? b.edges.offsets head = some b.edges.targets.length)
+    (bound : head ≤ b.states.length)
+    (h : BufferOK b.edges b.edges.targets.length) :
+    let out := padded head b
+    out.edges.offsets.length = out.states.length+1 ∧
+    (∀ i ok, RowAt m b i ok → RowAt m out i ok) ∧
+    ∀ j, head ≤ j → j ≤ out.states.length →
+      at? out.edges.offsets j = some out.edges.targets.length := by
+  let n := b.states.length-head
+  obtain ⟨_,hlen,ht,ha,hj⟩ := padding n b.edges h
+  have pre : Preserves b (padded head b) := by
+    refine ⟨fun _ _ h => h,?_,?_,?_⟩
+    · intro i x hx
+      change at? (padRows n b.edges).targets i = some x
+      rw [ht,hx]
+    · intro i x hx
+      change at? (padRows n b.edges).actions i = some x
+      rw [ha,hx]
+    · intro i x hx
+      change at? (padRows n b.edges).slots i = some x
+      rw [hj,hx]
+  refine ⟨?_,fun _ _ row => row_preserve row pre (pad_preserve n b.edges),?_⟩
+  · change (padRows n b.edges).offsets.length = b.states.length+1
+    rw [hlen]
+    unfold n
+    omega
+  · intro j hlow hhigh
+    change j ≤ b.states.length at hhigh
+    change at? (padRows n b.edges).offsets j = some (padRows n b.edges).targets.length
+    rw [ht]
+    by_cases eq : j = head
+    · subst j
+      exact pad_preserve _ _ _ _ last
+    · have hj' : j = b.edges.offsets.length + (j-(head+1)) := by omega
+      have hk : j-(head+1) < n := by unfold n; omega
+      rw [hj']
+      exact pad_suffix n b.edges (j-(head+1)) hk
+
+def PaddedFrom (b : AdmissionBuffer S A) (head : Nat) : Prop :=
+  ∀ j, head ≤ j → j ≤ b.states.length →
+    at? b.edges.offsets j = some b.edges.targets.length
+
+theorem partial_rows [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {b : AdmissionBuffer S A} (r : Returned m lim false b) :
+    b.edges.offsets.length = b.states.length+1 ∧
+    (PaddedFrom b 0 ∨ ∃ head, head < b.states.length ∧
+      (∀ i, i < head → RowAt m b i true) ∧ RowAt m b head false ∧
+        PaddedFrom b (head+1)) := by
+  cases r with
+  | empty _ =>
+    refine ⟨rfl,Or.inl ?_⟩
+    intro j _ hj
+    change j ≤ 0 at hj
+    have eq : j = 0 := by omega
+    subst j
+    rfl
+  | @rootCut xs _ =>
+    have p := padded_rows (m:=m) (b:=seeded xs) (head:=0) rfl rfl
+      (Nat.zero_le _) newBuffer_ok
+    exact ⟨p.1,Or.inl p.2.2⟩
+  | @rowCut head boundary level b s c run hs cut =>
+    obtain ⟨count,last,prior,row⟩ := rows_append (bfs_rows run) (bfs_linked run).1 hs cut
+    have bounds := scanSlots_progress m.step lim s head (rowLevel head boundary level)
+      (m.actions s) 0 b
+    rw [cut] at bounds
+    have hb : head < c.states.length := Nat.lt_of_lt_of_le (at_some_lt _ _ _ hs) bounds.grow
+    have facts := row_facts run hs
+    rw [cut] at facts
+    obtain ⟨len,keep,endPad⟩ := padded_rows (m:=m) (b:=commitRow c) (head:=head+1)
+      count last hb facts.buffer
+    exact ⟨len,Or.inr ⟨head,hb,fun i hi => keep i true (prior i hi),
+      keep head false row,endPad⟩⟩
+
+#print axioms pad_preserve
+#print axioms pad_suffix
+#print axioms padded_rows
+#print axioms partial_rows
 end SanguineGraphRefine
