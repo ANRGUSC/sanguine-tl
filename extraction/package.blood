@@ -1,1 +1,2 @@
-Package { name: "extraction" }
+Package { name: "extraction"
+    version: "0.0.1" }
