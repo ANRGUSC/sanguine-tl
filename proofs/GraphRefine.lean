@@ -1472,4 +1472,125 @@ theorem bfs_linked [DecidableEq S] {m : Callbacks S A} {lim : Limits}
 #print axioms linked_fresh
 #print axioms scanSlots_linked
 #print axioms bfs_linked
+
+theorem scanSlots_state_cap [DecidableEq S] (m : Callbacks S A) (lim : Limits)
+    (s : S) (head level : Nat) (acts : List A) :
+    ∀ j (b : AdmissionBuffer S A), Bounded lim.states b.states.length →
+      Bounded lim.states (scanSlots m.step lim s head level j acts b).2.states.length := by
+  induction acts with
+  | nil => intro j b h; exact h
+  | cons a rest ih =>
+    intro j b h
+    cases hd : classify lim b.states b.edges.targets.length level (m.step s a) with
+    | skip => simpa [scanSlots,hd] using ih (j+1) b h
+    | cutEdge => simpa [scanSlots,hd] using h
+    | cutNew => simpa [scanSlots,hd] using h
+    | old i => simpa [scanSlots,hd] using ih (j+1) (addOld b i a j) h
+    | fresh t =>
+      obtain ⟨ht,hf⟩ := fresh_observation _ _ _ _ _ _ hd
+      have hn := (findId_none t b.states).mpr hf
+      have he : full lim.edges b.edges.targets.length = false := by
+        cases hx : full lim.edges b.edges.targets.length with
+        | false => rfl
+        | true => simp [classify,ht,hx] at hd
+      have hs : full lim.states b.states.length = false := by
+        cases hx : full lim.states b.states.length with
+        | false => rfl
+        | true => simp [classify,ht,he,hn,hx] at hd
+      have hl : full lim.depth level = false := by
+        cases hx : full lim.depth level with
+        | false => rfl
+        | true => simp [classify,ht,he,hn,hx] at hd
+      have cap := (fresh_rank_bound _ _ _ _ he hs hl).2.1
+      have hc : Bounded lim.states (addFresh b head level t a j).states.length := by
+        simpa [addFresh] using cap
+      simpa [scanSlots,hd] using ih (j+1) (addFresh b head level t a j) hc
+
+theorem bfs_state_cap [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {head boundary level : Nat} {b : AdmissionBuffer S A}
+    (run : BfsPrefix m lim head boundary level b) : Bounded lim.states b.states.length := by
+  induction run with
+  | @start xs _ hs =>
+    have h := (roots_seed_bounded lim.states m.initial [] (Or.inr (Nat.zero_le _))
+      (by simp)).1
+    rw [hs] at h
+    exact h
+  | @row head boundary level b s c _ _ hr ih =>
+    have h := scanSlots_state_cap m lim s head (rowLevel head boundary level)
+      (m.actions s) 0 b ih
+    rw [hr] at h
+    exact h
+
+def padded (head : Nat) (b : AdmissionBuffer S A) : AdmissionBuffer S A :=
+  { b with edges := padRows (b.states.length-head) b.edges }
+
+/-- Normal exits of the abstract loop, including a refused root, a failed
+action-row scan, and empty initialization. Each exit follows the guards of
+core/graph.blood. The two truncated exits use the actual pinned row prefix. -/
+inductive Returned [DecidableEq S] (m : Callbacks S A) (lim : Limits) :
+    Bool → AdmissionBuffer S A → Prop where
+  | empty : m.initial = [] → Returned m lim false (seeded [])
+  | rootCut {xs} : seedStates lim.states m.initial [] = (false,xs) →
+      Returned m lim false (padded 0 (seeded xs))
+  | rowCut {head boundary level b s c} :
+      BfsPrefix m lim head boundary level b → at? b.states head = some s →
+      scanSlots m.step lim s head (rowLevel head boundary level) 0 (m.actions s) b =
+        (false,c) → Returned m lim false (padded (head+1) (commitRow c))
+  | done {head boundary level b} :
+      BfsPrefix m lim head boundary level b → b.states.length ≤ head →
+      Returned m lim true (padded head b)
+
+def QueueBound [DecidableEq S] (m : Callbacks S A) (lim : Limits) (n : Nat) : Prop :=
+  ∀ head boundary level b, BfsPrefix m lim head boundary level b → b.states.length ≤ n
+
+theorem finish_prefix [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {n : Nat} (bound : QueueBound m lim n) (fuel : Nat) :
+    ∀ head boundary level b, BfsPrefix m lim head boundary level b →
+      n ≤ head + fuel → ∃ ok out, Returned m lim ok out := by
+  induction fuel with
+  | zero =>
+    intro head boundary level b r hf
+    have hb := bound _ _ _ _ r
+    exact ⟨true,_,.done r (by omega)⟩
+  | succ fuel ih =>
+    intro head boundary level b r hf
+    by_cases h : head < b.states.length
+    · have hs : at? b.states head = some b.states[head] := by
+        rw [at_option,List.getElem?_eq_getElem h]
+      cases hr : scanSlots m.step lim b.states[head] head
+          (rowLevel head boundary level) 0 (m.actions b.states[head]) b with
+      | mk ok c =>
+        cases ok with
+        | false => exact ⟨false,_,.rowCut r hs hr⟩
+        | true => exact ih _ _ _ _ (.row r hs hr) (by omega)
+    · exact ⟨true,_,.done r (by omega)⟩
+
+theorem return_exists [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {n : Nat} (bound : QueueBound m lim n) : ∃ ok out, Returned m lim ok out := by
+  by_cases empty : m.initial = []
+  · exact ⟨false,_,.empty empty⟩
+  · cases hs : seedStates lim.states m.initial [] with
+    | mk ok xs =>
+      cases ok with
+      | false => exact ⟨false,_,.rootCut hs⟩
+      | true => exact finish_prefix bound n _ _ _ _ (.start empty hs) (by omega)
+
+theorem return_with_cap [DecidableEq S] (m : Callbacks S A) (lim : Limits)
+    (finite : lim.states ≠ 0) : ∃ ok out, Returned m lim ok out := by
+  apply return_exists (n:=lim.states)
+  intro head boundary level b r
+  exact (bfs_state_cap r).resolve_left finite
+
+theorem returned_reachability [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {b : AdmissionBuffer S A} (r : Returned m lim true b) (s : S) :
+    s ∈ b.states ↔ ∃ n, Distance m s n := by
+  cases r with
+  | done run h => exact bfs_exact_reachability run h s
+
+#print axioms scanSlots_state_cap
+#print axioms bfs_state_cap
+#print axioms finish_prefix
+#print axioms return_exists
+#print axioms return_with_cap
+#print axioms returned_reachability
 end SanguineGraphRefine
