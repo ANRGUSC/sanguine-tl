@@ -238,4 +238,227 @@ theorem globallyJustice (a : Stream) : NuJustice a (Globally a) := by
     obtain ⟨j, hj, ha⟩ := witness
     exact ⟨j, hj, Or.inr ha⟩
 
+
+/-! The row equations and justice predicates for every node. The meaning
+function uses temporal denotations rather than those row equations. -/
+
+abbrev Valuation := Nat → Stream
+
+def MeaningAt (atoms steps vals : Valuation) : RawNode → Stream
+  | .top => fun _ => True
+  | .bottom => fun _ => False
+  | .atom r => atoms r
+  | .step r => steps r
+  | .neg a => fun t => ¬ vals a t
+  | .conj a b => fun t => vals a t ∧ vals b t
+  | .disj a b => fun t => vals a t ∨ vals b t
+  | .next a => fun t => vals a (t + 1)
+  | .eventually a => Eventually (vals a)
+  | .globally a => Globally (vals a)
+  | .u a b => Until (vals a) (vals b)
+  | .r a b => Release (vals a) (vals b)
+  | .w a b => WeakUntil (vals a) (vals b)
+
+def LocalAt (atoms steps vals : Valuation) (node : RawNode) (z : Stream) : Prop :=
+  match node with
+  | .eventually a => ∀ t, z t ↔ vals a t ∨ z (t + 1)
+  | .globally a => ∀ t, z t ↔ vals a t ∧ z (t + 1)
+  | .u a b | .w a b => MuLocal (vals a) (vals b) z
+  | .r a b => NuLocal (vals a) (vals b) z
+  | .top => ∀ t, z t ↔ True
+  | .bottom => ∀ t, z t ↔ False
+  | .atom r => ∀ t, z t ↔ atoms r t
+  | .step r => ∀ t, z t ↔ steps r t
+  | .neg a => ∀ t, z t ↔ ¬ vals a t
+  | .conj a b => ∀ t, z t ↔ vals a t ∧ vals b t
+  | .disj a b => ∀ t, z t ↔ vals a t ∨ vals b t
+  | .next a => ∀ t, z t ↔ vals a (t + 1)
+
+def JusticeAt (vals : Valuation) (node : RawNode) (z : Stream) : Prop :=
+  match node with
+  | .eventually a => MuJustice (vals a) z
+  | .globally a => NuJustice (vals a) z
+  | .u _ b => MuJustice (vals b) z
+  | .r _ b => NuJustice (vals b) z
+  | .w a _ => InfOften (fun j => z j ∨ ¬ vals a j)
+  | _ => True
+
+theorem row_sound (atoms steps vals : Valuation) (node : RawNode) (z : Stream)
+    (hl : LocalAt atoms steps vals node z) (justice : JusticeAt vals node z) :
+    z = MeaningAt atoms steps vals node := by
+  apply funext
+  intro t
+  apply propext
+  cases node with
+  | eventually a => exact eventuallyCorrect (vals a) z hl justice t
+  | globally a => exact globallyCorrect (vals a) z hl justice t
+  | u a b => exact muCorrect (vals a) (vals b) z hl justice t
+  | r a b => exact nuCorrect (vals a) (vals b) z hl justice t
+  | w a b => exact weakUntilCorrect (vals a) (vals b) z hl justice t
+  | top => exact hl t
+  | bottom => exact hl t
+  | atom r => exact hl t
+  | step r => exact hl t
+  | neg a => exact hl t
+  | conj a b => exact hl t
+  | disj a b => exact hl t
+  | next a => exact hl t
+
+theorem row_complete (atoms steps vals : Valuation) (node : RawNode) :
+    LocalAt atoms steps vals node (MeaningAt atoms steps vals node) ∧
+      JusticeAt vals node (MeaningAt atoms steps vals node) := by
+  cases node with
+  | eventually a => exact ⟨eventuallyLocal (vals a), eventuallyJustice (vals a)⟩
+  | globally a => exact ⟨globallyLocal (vals a), globallyJustice (vals a)⟩
+  | u a b => exact ⟨untilLocal (vals a) (vals b), untilJustice (vals a) (vals b)⟩
+  | r a b => exact ⟨releaseLocal (vals a) (vals b), releaseJustice (vals a) (vals b)⟩
+  | w a b => exact ⟨weakUntilLocal (vals a) (vals b), weakUntilJustice (vals a) (vals b)⟩
+  | top => exact ⟨fun _ => Iff.rfl, True.intro⟩
+  | bottom => exact ⟨fun _ => Iff.rfl, True.intro⟩
+  | atom _ => exact ⟨fun _ => Iff.rfl, True.intro⟩
+  | step _ => exact ⟨fun _ => Iff.rfl, True.intro⟩
+  | neg _ => exact ⟨fun _ => Iff.rfl, True.intro⟩
+  | conj _ _ => exact ⟨fun _ => Iff.rfl, True.intro⟩
+  | disj _ _ => exact ⟨fun _ => Iff.rfl, True.intro⟩
+  | next _ => exact ⟨fun _ => Iff.rfl, True.intro⟩
+
+theorem row_iff (atoms steps vals : Valuation) (node : RawNode) (z : Stream) :
+    LocalAt atoms steps vals node z ∧ JusticeAt vals node z ↔
+      z = MeaningAt atoms steps vals node := by
+  constructor
+  · rintro ⟨hl, hj⟩
+    exact row_sound atoms steps vals node z hl hj
+  · intro h
+    rw [h]
+    exact row_complete atoms steps vals node
+
+/-- Meaning at a validated parent is insensitive to valuations at the
+parent itself and all later (possibly unrelated) nodes. -/
+theorem meaning_congr (atoms steps v w : Valuation) (node : RawNode)
+    (na ne i : Nat) (well : NodeSpec na ne i node)
+    (below : ∀ j, j < i → v j = w j) :
+    MeaningAt atoms steps v node = MeaningAt atoms steps w node := by
+  cases node with
+  | top => rfl
+  | bottom => rfl
+  | atom _ => rfl
+  | step _ => rfl
+  | neg a => simp only [MeaningAt, below a well]
+  | next a => simp only [MeaningAt, below a well]
+  | eventually a => simp only [MeaningAt, below a well]
+  | globally a => simp only [MeaningAt, below a well]
+  | conj a b => simp only [MeaningAt, below a well.1, below b well.2]
+  | disj a b => simp only [MeaningAt, below a well.1, below b well.2]
+  | u a b => simp only [MeaningAt, below a well.1, below b well.2]
+  | r a b => simp only [MeaningAt, below a well.1, below b well.2]
+  | w a b => simp only [MeaningAt, below a well.1, below b well.2]
+
+def Denotes (atoms steps : Valuation) (nodes : List RawNode) (vals : Valuation) :
+    Prop := ∀ i node, nodes[i]? = some node →
+      vals i = MeaningAt atoms steps vals node
+
+def Tableau (atoms steps : Valuation) (nodes : List RawNode) (vals : Valuation) :
+    Prop := ∀ i node, nodes[i]? = some node →
+      LocalAt atoms steps vals node (vals i) ∧ JusticeAt vals node (vals i)
+
+/-- Exact arbitrary-run tableau characterization of the denotational
+equations at every node (not merely for one polarity of the root). -/
+theorem tableau_iff_denotes (atoms steps : Valuation) (nodes : List RawNode)
+    (vals : Valuation) :
+    Tableau atoms steps nodes vals ↔ Denotes atoms steps nodes vals := by
+  constructor <;> intro h i node idx
+  · exact (row_iff atoms steps vals node (vals i)).mp (h i node idx)
+  · exact (row_iff atoms steps vals node (vals i)).mpr (h i node idx)
+
+
+/-- Evaluate a finite postorder prefix using denotations of child streams.
+Values outside that prefix are irrelevant to a validated node. -/
+def semanticPrefix (atoms steps : Valuation) (nodes : List RawNode) : Nat → Valuation
+  | 0 => fun _ _ => False
+  | k + 1 => fun j =>
+      if j = k then
+        match nodes[k]? with
+        | some node => MeaningAt atoms steps (semanticPrefix atoms steps nodes k) node
+        | none => fun _ => False
+      else semanticPrefix atoms steps nodes k j
+
+theorem prefix_stable (atoms steps : Valuation) (nodes : List RawNode)
+    (k d j : Nat) (before : j < k) :
+    semanticPrefix atoms steps nodes (k + d) j =
+      semanticPrefix atoms steps nodes k j := by
+  induction d with
+  | zero => simp
+  | succ d ih =>
+    have neq : j ≠ k + d := by omega
+    simp only [Nat.add_succ, semanticPrefix, if_neg neq, ih]
+
+def semantic (atoms steps : Valuation) (nodes : List RawNode) : Valuation :=
+  fun i => semanticPrefix atoms steps nodes (i + 1) i
+
+theorem prior_semantic (atoms steps : Valuation) (nodes : List RawNode)
+    (i j : Nat) (before : j < i) :
+    semanticPrefix atoms steps nodes i j = semantic atoms steps nodes j := by
+  have eq : j + 1 + (i - (j + 1)) = i := by omega
+  calc
+    semanticPrefix atoms steps nodes i j =
+        semanticPrefix atoms steps nodes (j + 1 + (i - (j + 1))) j :=
+      congrArg (fun k => semanticPrefix atoms steps nodes k j) eq.symm
+    _ = semanticPrefix atoms steps nodes (j + 1) j :=
+      prefix_stable atoms steps nodes (j + 1) (i - (j + 1)) j (by omega)
+    _ = semantic atoms steps nodes j := rfl
+
+theorem semantic_denotes (atoms steps : Valuation) (nodes : List RawNode)
+    (na ne : Nat) (well : NodesSpec na ne 0 nodes) :
+    Denotes atoms steps nodes (semantic atoms steps nodes) := by
+  intro i node idx
+  have wh : NodeSpec na ne i node := by
+    simpa using nodeAt_spec na ne 0 i nodes node well idx
+  have eq : semantic atoms steps nodes i =
+      MeaningAt atoms steps (semanticPrefix atoms steps nodes i) node := by
+    simp [semantic, semanticPrefix, idx]
+  rw [eq]
+  exact meaning_congr atoms steps _ _ node na ne i wh
+    (fun j hj => prior_semantic atoms steps nodes i j hj)
+
+private theorem earlier_exists (nodes : List RawNode) (i j : Nat)
+    (node : RawNode) (before : j < i) (idx : nodes[i]? = some node) :
+    ∃ n, nodes[j]? = some n := by
+  induction nodes generalizing i j with
+  | nil => simp at idx
+  | cons hd tl ih =>
+    cases i with
+    | zero => omega
+    | succ i =>
+      cases j with
+      | zero => exact ⟨hd, rfl⟩
+      | succ j =>
+        change tl[i]? = some node at idx
+        exact ih i j (by omega) idx
+
+/-- All accepting tableau rows are equal to independently computed
+semantic streams at every actual node. -/
+theorem tableau_sound (atoms steps : Valuation) (nodes : List RawNode)
+    (na ne : Nat) (well : NodesSpec na ne 0 nodes) (vals : Valuation)
+    (ht : Tableau atoms steps nodes vals) :
+    ∀ i node, nodes[i]? = some node → vals i = semantic atoms steps nodes i := by
+  have hd := (tableau_iff_denotes atoms steps nodes vals).mp ht
+  have hs := semantic_denotes atoms steps nodes na ne well
+  intro i
+  induction i using Nat.strongRecOn with
+  | ind i ih =>
+    intro node idx
+    have wh : NodeSpec na ne i node := by
+      simpa using nodeAt_spec na ne 0 i nodes node well idx
+    rw [hd i node idx, hs i node idx]
+    apply meaning_congr atoms steps _ _ node na ne i wh
+    intro j hj
+    obtain ⟨n, hget⟩ := earlier_exists nodes i j node hj idx
+    exact ih j hj n hget
+
+theorem tableau_complete (atoms steps : Valuation) (nodes : List RawNode)
+    (na ne : Nat) (well : NodesSpec na ne 0 nodes) :
+    Tableau atoms steps nodes (semantic atoms steps nodes) :=
+  (tableau_iff_denotes atoms steps nodes _).mpr
+    (semantic_denotes atoms steps nodes na ne well)
+
 end SanguineLTL
