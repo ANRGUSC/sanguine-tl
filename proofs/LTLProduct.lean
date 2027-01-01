@@ -3241,7 +3241,7 @@ theorem scan_caps (base : LabeledBase) (nodes : List RawNode) (v : Vertex)
                 have room : ¬ exhausted lim.nodes p.queue.length := fun h => canNode ⟨fresh,h⟩
                 unfold exhausted at room
                 omega
-      · exact ih _ ⟨trial,he,hn⟩ run
+      · exact ih {p with trials := bump lim.trials p.trials} ⟨trial,he,hn⟩ run
 
 theorem loop_caps (base : LabeledBase) (nodes : List RawNode) (lim : Limits)
     (fuel head : Nat) (p out : Progress) (start : WithinCaps lim p)
