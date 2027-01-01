@@ -614,4 +614,37 @@ theorem counterexample_rows_iff (atoms steps : Valuation) (nodes : List RawNode)
     exact ⟨semantic atoms steps nodes, fun j t => semantic atoms steps nodes j (t + 1),
       semantic_productRows atoms steps nodes na ne well, hf⟩
 
+#print axioms checkNode_correct
+#print axioms checkNodes_correct
+#print axioms nodeAt_spec
+#print axioms checkRows_correct
+#print axioms checkEval_correct
+#print axioms checkFair_correct
+#print axioms emptyFair_valid
+#print axioms synthetic_not_taken
+#print axioms filtered_enabled_implies_base
+#print axioms weak_synthetic
+#print axioms releaseLocal
+#print axioms releaseJustice
+#print axioms weakUntilLocal
+#print axioms weakUntilJustice
+#print axioms eventuallyLocal
+#print axioms eventuallyJustice
+#print axioms globallyLocal
+#print axioms globallyJustice
+#print axioms row_sound
+#print axioms row_complete
+#print axioms row_iff
+#print axioms meaning_congr
+#print axioms tableau_iff_denotes
+#print axioms prefix_stable
+#print axioms prior_semantic
+#print axioms semantic_denotes
+#print axioms tableau_sound
+#print axioms tableau_complete
+#print axioms linked_local
+#print axioms productRows_tableau
+#print axioms semantic_productRows
+#print axioms counterexample_rows_iff
+
 end SanguineLTL
