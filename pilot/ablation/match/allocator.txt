@@ -1,0 +1,54 @@
+model 0 build AG total initial
+blood 75.0905 42.8946 118.4517 130.0769
+bloodJ 110.1759 51.6631 163.3923 187.0503
+flat 80.3742 45.4952 124.2143 109.438
+flatJ 107.951 54.2555 164.5673 177.7704
+reserve 49.9205 53.0737 101.4894 106.58
+reserveJ 48.6504 52.1022 99.6769 100.8745
+srtl 132.568 63.6161 207.6254 275.1124
+srtlJ 211.5552 79.3239 303.3905 424.0437
+paired differences: median, min, max, positive count
+flat blood 9.2307 -4.267 18.7694 4
+flatJ bloodJ 6.1623 -40.9536 19.6988 4
+reserve blood -14.7552 -40.6594 4.242 1
+reserveJ bloodJ -66.9377 -87.152 -27.1623 0
+srtl srtlJ -85.7799 -126.3132 -39.0669 0
+flat flatJ -35.1069 -58.5577 -17.6975 0
+blood bloodJ -47.4473 -70.5343 -18.3969 0
+reserve reserveJ 2.7458 -31.8941 18.2792 3
+model 1 build AG total initial
+blood 0.1524 0.116 0.2807 0.7415
+bloodJ 0.2742 0.302 0.5875 0.8173
+flat 0.2928 0.1833 0.5043 0.9843
+flatJ 0.2465 0.2917 0.5897 1.0522
+reserve 0.3151 0.2492 0.5725 0.775
+reserveJ 0.1536 0.3315 0.5489 0.8122
+srtl 0.7864 0.2124 1.0203 1.2619
+srtlJ 0.4347 0.3565 0.881 1.9797
+paired differences: median, min, max, positive count
+flat blood 0.2454 0.2011 0.4052 6
+flatJ bloodJ -0.007 -5.5117 0.1233 3
+reserve blood 0.2812 0.0738 0.9449 6
+reserveJ bloodJ -0.0146 -5.5877 0.0294 3
+srtl srtlJ 0.0984 -45.934 0.366 4
+flat flatJ -0.0619 -0.1277 0.2604 2
+blood bloodJ -0.3246 -5.5329 -0.2551 0
+reserve reserveJ 0.1167 -0.0253 0.5862 4
+model 2 build AG total initial
+blood 0.1533 0.128 0.2836 0.5425
+bloodJ 0.2791 0.2815 0.5721 0.8109
+flat 0.3713 0.2005 0.5679 0.8544
+flatJ 0.2604 0.2982 0.564 1.1675
+reserve 0.1323 0.2679 0.3994 0.8947
+reserveJ 0.1368 0.3093 0.4735 0.7922
+srtl 0.8293 0.2557 1.0853 1.2588
+srtlJ 0.3544 0.3609 0.7173 1.3219
+paired differences: median, min, max, positive count
+flat blood 0.3072 0.2254 0.5213 6
+flatJ bloodJ 0.0313 -0.1075 0.1454 4
+reserve blood 0.1158 0.0036 0.2465 6
+reserveJ bloodJ -0.0882 -0.1963 0.0277 1
+srtl srtlJ 0.3884 0.1642 1.3231 6
+flat flatJ 0.0207 -0.1619 0.3179 3
+blood bloodJ -0.2805 -0.3753 -0.1987 0
+reserve reserveJ -0.0436 -0.2227 0.0353 1

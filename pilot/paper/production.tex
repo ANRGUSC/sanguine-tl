@@ -1,0 +1,44 @@
+\section{From the Matched Kernel to an SRTL Backend}
+\subsection{Preserving the Meaning of a Transition}
+The standalone port omits general resource accounting and supports one input convention. We used its results to design an optional backend in SRTL (PR~28, revision \texttt{752f1065}). An ordinary model can supply estimates of the number of states and transitions. These estimates set initial capacities and impose no cutoff. Direct import instead takes a borrowed table in BFS discovery order and derives capacities from its dimensions.
+
+For each enabled transition we store a pair $(t,k)$, where $t$ is the target identifier and $k$ is the position in the original action enumeration. On a 64-bit host this costs 16 bytes. General exploration also stores the actual enabled action values in a separate array. For an imported table the action is the column number. Storing its value again would be redundant.
+
+The distinction between the action index and the outgoing slot matters for replay. Suppose the first of three actions is disabled and both remaining actions lead to the same state. Their action indices are 1 and 2, but the witness must select slot 0 or 1. The compact graph preserves both edges in order. BFS parent pointers refer to enabled slots. The graph charges the same logical bytes and edges as ordinary SRTL, including implicit stutters. Thus packing alone cannot change whether a logical memory cutoff is reached.
+
+The compact evaluator constructs a reverse CSR index and propagates violations of $p$ to predecessors. Omitting completion self-loops preserves this computation since adding a self-loop cannot change reachability. This argument is specific to $\AG p$. For general temporal checking, fairness, certificates and replay, conversion restores full action records and appends the required completion edges last. Conversion does not call the model again. It temporarily requires space for both layouts.
+
+We compared the two backends on all 512 directed graphs on three labeled vertices, all eight Boolean labelings and both completion modes. The tests compared all reachable labels and shortest invariant verdicts. They also checked direct import when the numbering was admissible. Separate tests exercised multiple roots, disabled and parallel actions, fair witness replay, CTL certificates, malformed tables, interruption and logical cutoffs. These differential tests do not extend the kernel proof to the importer.
+
+\subsection{Which Savings Survive Integration?}
+We reran all 15 tables with four configurations on the same EPYC 9V74 host. Ordinary and compact BFS used the same Rust model callbacks on the parsed tables. The two direct importers used the supplied numbering. SRTL used rustc 1.100.1 and Sanguine-TL used Blood 0.0.28 with reservation. Eight blocks rotated the four executables through all positions and reversed the orders. Each process contributed the median of three retained trial sums after one warmup. We checked ordered rows and all labels against the common inputs and oracle. The timed workload excludes parsing, conversion, replay, and native protocol exploration.
+
+\begin{table}[!ht]
+\centering
+\caption{Integrated backends. Median construction plus $\AG p$ in ms. The final four rows give the largest size of each abstract model.}
+\label{tab:integrated}
+\begin{tabular}{lrrrr}
+\toprule
+&\multicolumn{2}{c}{SRTL exploration}&\multicolumn{2}{c}{Direct import}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Table&Ordinary&Compact&SRTL&Sanguine\\
+\midrule
+Raft&734.08&556.61&89.73&82.20\\
+Malachite clean&2.770&1.750&0.738&0.214\\
+Malachite faulty&2.611&1.874&0.543&0.225\\
+Vote 10&49.20&23.69&5.93&3.46\\
+Philosophers 12&28.54&16.73&4.64&3.19\\
+Broadcast 15&42.32&25.39&14.61&7.28\\
+Token ring 13&88.03&54.88&20.18&11.62\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Compact BFS reduced median total time on every table. The geometric mean speedup was \speed{1.57}, ranging from \speed{1.20} to \speed{2.10}. On Raft, construction itself rose from 456.20 to 505.60 ms. Labeling fell from 287.08 to 50.02 ms. These stage medians show why a faster combined workload need not imply faster exploration. The comparison changes both storage and the labeling implementation.
+
+Direct import reduced Raft construction to 49.98 ms and labeling to 39.40 ms. Sanguine-TL spent 32.43 and 48.51 ms, respectively. The totals differed by 7.53 ms, with SRTL faster in two of eight blocks. Across all 15 inputs Sanguine-TL had the lower direct median each time. The geometric mean ratio of SRTL to Sanguine-TL direct totals was 1.93. The small Raft difference does not generalize to all tables.
+
+\subsection{Equal Heap Footprints and Residual Costs}
+For clean Malachite, the median peak increase in live host allocation during direct construction was 867,960 bytes in SRTL and 867,992 in Sanguine-TL. Yet SRTL incurred 170 minor faults during construction and labeling, compared with zero for Sanguine-TL. These are stage-local changes in usable bytes, not total process memory or heap allowances.
+
+Repeating the combined threshold intervention of Table~\ref{tab:faults} brought median faults to zero in both implementations. On clean Malachite, direct totals became 0.460 and 0.226 ms, respectively. On the faulty table the corresponding values were 0.431 and 0.226 ms. Relative to Table~\ref{tab:integrated}, the differences between medians shrank by 55\% and 36\%. The integrated paths retained a larger difference than the standalone port. They differ in input layout, resource polling, compiler versions and validation. The experiment cannot assign the residual to any one of these factors. The backend leaves process-wide allocation policy unchanged.

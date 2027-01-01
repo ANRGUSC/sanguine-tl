@@ -1,0 +1,6 @@
+0 blood default,disabled ms 128.03780949999998 99.5248535 ratio 0.7773083114171836 slower 1
+0 updated default,disabled ms 82.538591 78.879782 ratio 0.9556715355124006 slower 1
+1 blood default,disabled ms 0.304233 0.29866499999999996 ratio 0.9816982378637426 slower 2
+1 updated default,disabled ms 0.234543 0.2437075 ratio 1.039073858524876 slower 4
+2 blood default,disabled ms 0.298836 0.361955 ratio 1.211216185466276 slower 5
+2 updated default,disabled ms 0.2469015 0.229611 ratio 0.9299700487846368 slower 2

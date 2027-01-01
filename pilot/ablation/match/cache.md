@@ -1,0 +1,5 @@
+# Blood runtime cache follow-up
+
+Run python3 match/cache.py to summarize the archived data, or add --run to repeat after the setup in README.md. Each of six blocks per graph crosses original and reserved Blood 0.0.28 binaries with the default environment and BLOOD_RT_NOCACHE=1, reversing the cache order in three blocks. Each process verifies the same labels, times four builds and both queries, and discards its first trial. cache.txt gives the median of six process medians, disabled/default ratio and number of blocks slower with caching disabled. Graph order in the output is Raft, clean Malachite, faulty Malachite.
+
+See anomalyco/blood revision c3b7430d145ebedb7248e0b92a86780d14c8c211 std/rt/buf.blood and std/rt/slab.blood. The switch bypasses buffer caching and small-block slabs throughout the process including parsing. It does not control every runtime allocation. The direction depends on model and reservation. The clean Malachite advantage cannot be explained by a large, repeatable benefit from this cache. This follow-up is separate from the paper's jemalloc experiment.

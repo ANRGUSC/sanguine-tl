@@ -1,0 +1,48 @@
+model 0 build AG total initial
+blood 76.3044 42.5851 122.2109 265.8436
+bloodJ 118.3018 63.2011 176.8211 172.7474
+bres 31.7602 50.6739 83.7368 95.0444
+bresJ 47.8517 60.9232 113.2973 101.0991
+flat 73.1675 47.3169 117.1266 126.927
+flatJ 106.2868 53.0714 161.1231 177.3698
+reserve 51.3715 50.1994 101.7595 119.1227
+reserveJ 52.0954 57.2566 109.4338 120.9682
+paired differences: median, min, max, positive count
+flat reserve 16.961 -3.7356 43.2955 5
+blood bres 38.947 20.0613 55.5108 6
+reserve bres 19.4118 5.1603 36.6566 6
+flatJ reserveJ 47.4195 29.5941 74.3246 6
+bloodJ bresJ 63.5238 46.8973 139.2915 6
+reserveJ bresJ -0.6161 -7.9724 5.39 3
+model 1 build AG total initial
+blood 0.1364 0.1317 0.3577 0.6968
+bloodJ 0.3168 0.3066 0.7338 0.9302
+bres 0.0936 0.1159 0.2218 0.321
+bresJ 0.115 0.2799 0.4035 0.5357
+flat 0.3316 0.2218 0.5636 1.1147
+flatJ 0.295 0.2994 0.6518 1.1646
+reserve 0.4339 0.2902 0.8225 0.8206
+reserveJ 0.141 0.3381 0.5061 1.0324
+paired differences: median, min, max, positive count
+flat reserve -0.1908 -0.4497 0.0021 1
+blood bres 0.0855 0.0333 0.2484 6
+reserve bres 0.5663 0.3058 0.7553 6
+flatJ reserveJ 0.1103 0.0378 1.6718 6
+bloodJ bresJ 0.2519 0.1342 0.4647 6
+reserveJ bresJ 0.0815 -0.0584 0.2944 5
+model 2 build AG total initial
+blood 0.1421 0.1284 0.2753 0.5192
+bloodJ 0.2534 0.283 0.5269 0.7643
+bres 0.1027 0.1227 0.2486 0.3636
+bresJ 0.0997 0.2885 0.3981 0.5378
+flat 0.3573 0.2183 0.5675 0.8074
+flatJ 0.2571 0.2984 0.5558 1.005
+reserve 0.1332 0.22 0.3602 0.8626
+reserveJ 0.1369 0.2892 0.429 0.758
+paired differences: median, min, max, positive count
+flat reserve 0.2232 -0.0233 1.0306 5
+blood bres 0.0123 -0.0296 0.0642 4
+reserve bres 0.1027 0.012 0.3324 6
+flatJ reserveJ 0.1354 0.0282 0.172 6
+bloodJ bresJ 0.1344 -0.0215 0.25 5
+reserveJ bresJ 0.0133 -0.1204 0.1311 3

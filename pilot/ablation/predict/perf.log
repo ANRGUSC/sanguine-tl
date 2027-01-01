@@ -1,0 +1,8 @@
+perf_event_open: No such file or directory
+perf_event_open: No such file or directory
+perf_event_open: No such file or directory
+perf_event_open: No such file or directory
+event 0 fd -1
+event 1 fd -1
+event 3 fd -1
+event 5 fd -1

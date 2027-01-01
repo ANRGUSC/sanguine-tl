@@ -1,0 +1,49 @@
+\section{Allocation and Workload Dependence}
+\subsection{Why Does Malachite Behave Differently?}
+Both Malachite tables have 13,558 vertices, 20,349 real edges and 2,827 terminal vertices. The clean table has no bad states and the faulty table has 166. Even on the clean table, where no violation propagates, the matched Rust port took longer than Sanguine-TL. We therefore measured host allocations and minor page faults separately for import and $\AG p$.
+
+We interposed the glibc allocation functions and sampled process resource counters at the existing timing boundaries. The traces exclude allocations served entirely by the language runtime and direct memory mappings. For clean Malachite, reservation reduced median construction reallocations from 91 to 5 in Rust and from 79 to zero in Blood. In both implementations cumulative requested storage, counting each resize, fell from 2.36 to 0.87 MB. Peak increases in live usable host storage fell from 1.18 to 0.87 MB. Address-changing resizes fell from 83 to 5 in Rust and from 71 to zero in Blood. A moved address alone does not establish how many bytes were copied. A process may reuse resident pages or incur minor faults when first touching newly mapped pages. Such faults do not require reading a page from disk.
+
+\begin{table}[!ht]
+\centering
+\caption{Preallocated direct import plus $\AG p$ on Malachite. Each cell gives median ms and minor faults from separate runs.}
+\label{tab:faults}
+\begin{tabular}{lrrr}
+\toprule
+Input and kernel & Default & Trim & Trim and map\\
+\midrule
+Clean, Rust &0.589 / 335&0.326 / 45&0.252 / 0\\
+Clean, Blood &0.215 / 0&0.343 / 46&0.216 / 0\\
+Fault, Rust &0.344 / 66&0.329 / 46&0.258 / 0\\
+Fault, Blood &0.215 / 0&0.324 / 46&0.251 / 0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:faults} varies the glibc heap trimming threshold (32 MiB), then also the threshold for separate memory mappings (4 MiB). Each experiment used six blocks with reversed companion orders. We timed uninstrumented binaries and repeated the design for tracing. With both thresholds set, the clean gap between medians fell from 0.374 to 0.036 ms (90\% reduction) and the faulty gap from 0.129 to 0.007 ms (95\% reduction). For clean Malachite, paired Rust minus Blood times ranged from $-0.550$ to $0.570$ ms by default and from $0.021$ to $0.041$ ms with both thresholds set. In a separate control, fixing only the mapping threshold at 128 KiB increased clean Blood time from 0.246 to 0.448 ms and median faults from zero to 279. These interventions change allocation policy throughout the process, including automatic threshold adaptation and heap history during parsing. They implicate page reuse but do not measure the causal cost of one fault.
+
+Hardware performance counters were unavailable on the VM. We used Callgrind 3.24 with simulated 32 KiB instruction and data caches and an 8 MiB last-level cache. For preallocated clean import, simulated L1 data misses were nearly equal (17,841 Rust, 17,825 Blood). During labeling the port executed fewer simulated instructions (1.75 versus 2.48 million). Simulated branch mispredictions during import were 8,390 and 7,888, respectively. These simulated counts do not capture kernel page handling or establish physical cache behavior.
+
+\subsection{Predicting a Layout Before Construction}
+We added three sizes each of four abstract models: a coordinator collecting yes/no votes, dining philosophers taking the left fork first, reliable broadcast with separate sender choices, and a circulating token serving pending requests. We enumerated reachable states by BFS and marked identifiers congruent to 256 modulo 257 as bad to exercise propagation. These predicates test labeling performance rather than protocol safety. An independent backward traversal checked every label.
+
+Including Raft and both Malachite inputs gave 15 graphs. For each we measured direct import plus one or four evaluations of the same $\AG p$, rebuilding the reverse index each time. The Rust port crossed split arrays, 16-byte pairs and 40-byte records with incremental growth or reservation. Four fresh processes per configuration in two shuffled orders and their reversals gave 360 processes. Each retained three trials after one warmup. The two query counts share the first evaluation.
+
+For workload $w$ and layout $j$ let $T_{wj}$ be the median of process medians and $R_{wj}=T_{wj}/\min_k T_{wk}$. We held out one protocol family at a time, grouping all its sizes, faults and query counts. We fit a ridge regression for each $\log R_{wj}$ using standardized $\log_2 n$, $\log_2(1+m/n)$, terminal fraction and $\log_2$ query count, with penalty $4\|\beta\|_2^2$ and unpenalized intercept. We chose the smallest predicted cost. The fixed comparator minimized mean log slowdown on the training families.
+
+\begin{table}[!ht]
+\centering
+\caption{Held-out slowdown relative to the best measured layout per case. The last column counts cases within 10\% of the minimum.}
+\label{tab:choose}
+\begin{tabular}{lrrr}
+\toprule
+Rule & Geometric mean & Worst & Within 10\%\\
+\midrule
+Split, reserved &1.259&2.458&11/30\\
+Ridge selector &1.207&3.719&16/30\\
+Training-best fixed &1.092&1.548&20/30\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Every training fold selected reserved 16-byte pairs. The regression was particularly poor on broadcast, whose largest graph has 52.5 edges per vertex. In a separate within-workload test, choosing the fastest configuration on the first two blocks achieved geometric mean slowdown 1.086 on the last two, versus 1.119 for reserved pairs. Calibration required trying all six configurations and increased worst-case slowdown from 1.46 to 1.70. For a single import we favor reserved pairs among the tested choices. The limited family count and noisy empirical minima leave open when calibration pays for repeated workloads.

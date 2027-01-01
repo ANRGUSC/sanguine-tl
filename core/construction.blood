@@ -1,0 +1,138 @@
+namespace sanguine
+
+// Research controls for single-root tables numbered by BFS admission.
+// On rejection discard the partial graph so no path can escape validation.
+priv fn rejected_table() -> Graph<u64, u64> {
+    Graph {
+        states: [], offsets: [0u64], targets: [], actions: [],
+        roots: 0, depth: 0, complete: false,
+        parents: [], incoming: [], slots: [],
+    }
+}
+
+// Retain the callback traversal. Use n as an unseen sentinel, never a state.
+// Only tables admitting every state in increasing ID order are supported.
+pub fn research_dense<M: verify.Model<u64, u64>>(
+    spec: verify.Spec<M, u64, u64, verify.Exact<M, u64>>, n: u64,
+) -> Graph<u64, u64> {
+    let init: Vec<u64> = []
+    verify.Model.init(spec.model, mut init)
+    if n == 0 || init.len() != 1 || init[0] != 0 { return rejected_table() }
+    let g: Graph<u64, u64> = Graph {
+        states: [0u64], offsets: [0u64], targets: [], actions: [],
+        roots: 1, depth: 0, complete: true,
+        parents: [0u64], incoming: [0u64], slots: [0u64],
+    }
+    let seen: Vec<u64> = [0u64]
+    for i in 1u64..n { seen.push(n) }
+    let head = 0u64
+    let level = 0u64
+    let layer_end = 1u64
+    let acts: Vec<u64> = []
+    while head < g.states.len() {
+        if head == layer_end {
+            level = level + 1
+            layer_end = g.states.len()
+        }
+        acts.clear()
+        verify.Model.actions(spec.model, g.states[head], mut acts)
+        for j in 0u64..acts.len() {
+            if verify.Model.step(spec.model, g.states[head], acts[j]) is Option.Some(next_state) {
+                if next_state >= n { return rejected_table() }
+                let id = seen[next_state]
+                if id != n {
+                    g.targets.push(id)
+                } else {
+                    let fresh = g.states.len()
+                    if next_state != fresh { return rejected_table() }
+                    seen[next_state] = fresh
+                    g.states.push(next_state)
+                    g.parents.push(head)
+                    g.incoming.push(g.targets.len())
+                    g.slots.push(j)
+                    g.depth = level + 1
+                    g.targets.push(fresh)
+                }
+                g.actions.push(acts[j])
+            }
+        }
+        g.offsets.push(g.targets.len())
+        head = head + 1
+    }
+    if g.states.len() != n { return rejected_table() }
+    g
+}
+
+// Copy to a new owned graph. The action is the zero-based row position.
+// A target below the discovery frontier is already known. The only legal
+// new target is exactly the frontier. This also validates reachability.
+pub fn research_direct(offsets: Vec<u64>, targets: Vec<u64>) -> Graph<u64, u64> {
+    if offsets.len() < 2 || offsets[0] != 0 { return rejected_table() }
+    let n = offsets.len() - 1
+    if offsets[n] != targets.len() { return rejected_table() }
+    let g: Graph<u64, u64> = Graph {
+        roots: 1, depth: 0, complete: true,
+        states: std.Vec.with_capacity<u64>(n),
+        offsets: std.Vec.with_capacity<u64>(n + 1),
+        parents: std.Vec.with_capacity<u64>(n),
+        incoming: std.Vec.with_capacity<u64>(n),
+        slots: std.Vec.with_capacity<u64>(n),
+        targets: std.Vec.with_capacity<u64>(targets.len()),
+        actions: std.Vec.with_capacity<u64>(targets.len()),
+    }
+    g.states.push(0u64)
+    g.offsets.push(0u64)
+    g.parents.push(0u64)
+    g.incoming.push(0u64)
+    g.slots.push(0u64)
+    let level = 0u64
+    let layer_end = 1u64
+    for head in 0u64..n {
+        if head >= g.states.len() || offsets[head+1] < offsets[head] ||
+           offsets[head+1] > targets.len() { return rejected_table() }
+        if head == layer_end {
+            level = level + 1
+            layer_end = g.states.len()
+        }
+        for e in offsets[head]..offsets[head+1] {
+            let t = targets[e]
+            if t >= n || t > g.states.len() { return rejected_table() }
+            let slot = e - offsets[head]
+            if t == g.states.len() {
+                g.states.push(t)
+                g.parents.push(head)
+                g.incoming.push(e)
+                g.slots.push(slot)
+                g.depth = level + 1
+            }
+            g.targets.push(t)
+            g.actions.push(slot)
+        }
+        g.offsets.push(g.targets.len())
+    }
+    g
+}
+
+test "direct import validates the admission frontier and preserves parallel actions" {
+    let g = research_direct([0,2,4,4], [1,1,0,2])
+    assert g.complete && g.depth == 2 && g.targets.len() == 4
+    assert g.actions[0] == 0 && g.actions[1] == 1 && g.actions[2] == 0
+    assert path(g, 2).len() == 3
+    let empty = research_direct([0], [])
+    let bad = research_direct([0,1], [1])
+    let unreachable = research_direct([0,0,0], [])
+    let skipped = research_direct([0,2,2,2], [2,1])
+    let malformed = research_direct([0,2,1], [1])
+    assert !empty.complete && !bad.complete && !unreachable.complete
+    assert !skipped.complete && !malformed.complete
+}
+
+test "direct import handles a lone deadlock and records BFS parents across layers" {
+    let one = research_direct([0,0], [])
+    assert one.complete && one.states.len() == 1 && one.depth == 0
+    assert one.offsets.len() == 2 && one.offsets[1] == 0 && one.actions.len() == 0
+    let g = research_direct([0,3,4,5,5], [1,1,2,3,3])
+    assert g.complete && g.depth == 2 && g.parents[3] == 1
+    assert g.incoming[3] == 3 && g.slots[2] == 2 && g.actions[1] == 1
+    assert g.offsets[4] == 5 && path(g, 3).len() == 3
+}

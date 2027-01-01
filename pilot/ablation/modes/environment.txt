@@ -1,0 +1,21 @@
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-unknown-linux-gnu
+release: 1.100.1
+LLVM version: 23.1.5
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)
+Debian clang version 19.1.7 (3+b1)
+Target: x86_64-pc-linux-gnu
+Thread model: posix
+InstalledDir: /workspace/scratch/9e08105378ca/llvm/usr/lib/llvm-19/bin
+8a5b99eb06278a83558342a5ed78ab0238a1bd4be6e1d019f3964a6040b1ce0b  stateright-tl/variants/base
+f8a87064c8e9c3a199fd5e63c80f364057ee4f26669840d4039380a9f796bb0c  stateright-tl/variants/blood
+7832adba04492ac182939dc606c4e62bafe2fa83dce4f48066897acaea4ee083  stateright-tl/variants/both
+32ae4f52780dae89a45d257a70362e448b42691e027d790d211507396b845e18  stateright-tl/variants/dev
+6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  blood.tar.gz
+b5b87eea7f4be87bf54194b66977b2acbd07c45679f7fc3d77572fec9adc9804  src.tgz
+model name	: AMD EPYC 9V74 80-Core Processor
+229ce0b1c6d7e336641dc4a74ce335d01b3bdad874b84d0b770e477e3fba69b1  stateright-tl/variants/zero
