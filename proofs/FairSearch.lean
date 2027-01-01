@@ -2261,7 +2261,7 @@ theorem drain_stack {g : CSR} (shape : Shape g) {k : Row} (fresh work : Nat)
           · have lt : remaining ((u,es)::st) < work := by
               simp only [remaining,List.length_cons] at read ⊢
               omega
-            exact inner _ lt (Cursor.skip trace guard) capacity (Nat.le_refl _)
+            exact inner _ lt (st := (u,es)::st) (Cursor.skip trace guard) (by simpa only [List.length_cons] using capacity) (Nat.le_refl _)
           have keep : k e = true := by
             cases h : k e
             · exact False.elim (guard (.inl h))
@@ -2313,6 +2313,123 @@ theorem finish_total (g : CSR) (shape : Shape g) (k : Row) :
     fun v h => mem v (.inr ⟨List.mem_range.mpr (root_bound shape v h),h⟩)
   exact ⟨done,trace,fun v => ⟨fun h => cursor_reachable trace v (.inl h),full v⟩,
     cursor_boundary trace full⟩
+
+/-- Labelling a removed component cannot affect any later flood. -/
+theorem reverse_relabel {g : CSR} {k : Row} {rank lab lab' : Nat → Nat}
+    {pending : Nat → Prop} (pass : ReversePass g k rank lab pending)
+    (same : ∀ u, pending u → lab' u = lab u) :
+    ReversePass g k rank lab' pending := by
+  induction pass with
+  | empty none => exact .empty none
+  | flood seed last setLabel _ ih =>
+    exact .flood seed last
+      (fun u hu visit => (same u hu).trans (setLabel u hu visit))
+      (ih (fun u h => same u h.1))
+
+theorem seed_fixed {g : CSR} {k : Row} {rank lab : Nat → Nat}
+    {pending : Nat → Prop} (pass : ReversePass g k rank lab pending) :
+    ∀ u, pending u → lab (lab u) = lab u := by
+  induction pass with
+  | empty none => exact fun u hu => False.elim (none u hu)
+  | @flood pending s seed _ assign _ ih =>
+    intro u hu
+    by_cases visit : ReverseMember g k pending s u
+    · rw [assign u hu visit]
+      exact assign s seed .seed
+    · exact ih u ⟨hu,visit⟩
+
+/-- The decreasing index scan either skips an already assigned vertex
+or removes precisely its reverse-reachable pending component. -/
+theorem reverse_total (g : CSR) (k : Row) (rank : Nat → Nat)
+    (n : Nat) (pending : Nat → Prop)
+    (small : ∀ u, pending u → rank u < n)
+    (inj : ∀ u v, pending u → pending v → rank u = rank v → u = v) :
+    ∃ lab, ReversePass g k rank lab pending := by
+  classical
+  induction n generalizing pending with
+  | zero => exact ⟨fun _ => g.vertices,.empty (fun u hu => Nat.not_lt_zero _ (small u hu))⟩
+  | succ n ih =>
+    by_cases hit : ∃ s, pending s ∧ rank s = n
+    · obtain ⟨s,seed,slot⟩ := hit
+      have last : ∀ u, pending u → u ≠ s → rank u < rank s := by
+        intro u hu ne
+        have h := small u hu
+        have diff : rank u ≠ rank s := fun eq => ne (inj u s hu seed eq)
+        omega
+      let rest := fun u => pending u ∧ ¬ ReverseMember g k pending s u
+      have less : ∀ u, rest u → rank u < n := by
+        intro u h
+        have ne : u ≠ s := by
+          intro eq
+          subst u
+          exact h.2 .seed
+        exact slot ▸ last u h.1 ne
+      obtain ⟨tail,ok⟩ := ih rest less (fun u v hu hv => inj u v hu.1 hv.1)
+      let lab := fun u => if ReverseMember g k pending s u then s else tail u
+      refine ⟨lab,.flood seed last ?_ (reverse_relabel ok ?_)⟩
+      · exact fun u _ h => ite_eq_left h
+      · exact fun u h => ite_eq_right h.2
+    · apply ih pending _ inj
+      intro u hu
+      have hi := small u hu
+      have ne : rank u ≠ n := fun eq => hit ⟨u,hu,eq⟩
+      omega
+
+theorem finish_rank_inj {g : CSR} {k : Row} {done : List Nat}
+    (_trace : Cursor g k done []) (full : ∀ v, v ∈ done ↔ RootReach g v)
+    (u v : Nat) (hu : RootReach g u) (hv : RootReach g v)
+    (same : done.idxOf u = done.idxOf v) : u = v := by
+  have iu := List.idxOf_lt_length_of_mem ((full u).mpr hu)
+  have iv := List.idxOf_lt_length_of_mem ((full v).mpr hv)
+  have atU : done[done.idxOf u]? = some u :=
+    List.getElem?_eq_some_iff.mpr ⟨iu,List.getElem_idxOf iu⟩
+  have atV : done[done.idxOf v]? = some v :=
+    List.getElem?_eq_some_iff.mpr ⟨iv,List.getElem_idxOf iv⟩
+  rw [same,atV] at atU
+  exact (Option.some.inj atU).symm
+
+theorem kosaraju_total (g : CSR) (shape : Shape g) (k : Row) :
+    ∃ done lab, Cursor g k done [] ∧ (∀ u, u ∈ done ↔ RootReach g u) ∧
+      ReversePass g k (fun u => done.idxOf u) lab (RootReach g) ∧
+      (∀ u, RootReach g u → RootReach g (lab u)) ∧
+      (∀ u v, RootReach g u → RootReach g v →
+        (lab u = lab v ↔ SameSCC g k u v)) := by
+  obtain ⟨done,trace,full,boundary⟩ := finish_total g shape k
+  obtain ⟨lab,pass⟩ := reverse_total g k (fun u => done.idxOf u) done.length (RootReach g)
+    (fun u hu => List.idxOf_lt_length_of_mem ((full u).mpr hu))
+    (finish_rank_inj trace full)
+  exact ⟨done,lab,trace,full,pass,pass_partition boundary pass root_kept (fun _ h => h)⟩
+
+theorem round_total (g : CSR) (shape : Shape g) (k : Row) : Nonempty (Round g k) := by
+  obtain ⟨done,lab,_,full,pass,mapped,exactLabels⟩ := kosaraju_total g shape k
+  let members := fun c => done.filter (fun u => decide (lab u = c))
+  let ids := done.reverse.filter (fun u => decide (lab u = u))
+  let rows := fun c => collectInside g k lab c (members c)
+  have captured : ∀ c e, e ∈ rows c ↔ Internal g k lab c e := by
+    intro c e
+    apply inside_exact
+    intro u
+    simp only [members,List.mem_filter,decide_eq_true_eq,full]
+  refine ⟨⟨⟨lab,exactLabels⟩,ids,rows,captured,?_⟩⟩
+  intro c e he
+  obtain ⟨u,hu,_,_,eq,_⟩ := (captured c e).mp he
+  subst c
+  exact List.mem_filter.mpr ⟨List.mem_reverse.mpr ((full _).mpr (mapped u hu)),
+    decide_eq_true (seed_fixed pass u hu)⟩
+
+/-- End-to-end totality and semantic accuracy for the mathematical search.
+The source scan specifies *which* buffers and order it uses, so the
+separate refinement of those imperative choices remains necessary. -/
+theorem fair_search_total (g : CSR) (shape : Shape g) (required : List Row)
+    (pairs : List (Row × Row)) :
+    ∃ rounds : ∀ k, Round g k, ∃ answer,
+      iterate g rounds required pairs (g.edges+1) (fun _ => true) = some answer ∧
+      (answer = true ↔ ∃ r : Run g, AcceptRun r required pairs) ∧
+      (answer = true ↔ ∃ w : Witness, replay g w required pairs = true) := by
+  let rounds := fun k => Classical.choice (round_total g shape k)
+  obtain ⟨done,_,_,index⟩ := transpose_total g shape
+  obtain ⟨answer,run,iffRun⟩ := search_exact g shape _ index rounds required pairs
+  exact ⟨rounds,answer,run,iffRun,iffRun.trans (fair_lasso_iff g required pairs)⟩
 
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
@@ -2417,4 +2534,11 @@ theorem finish_total (g : CSR) (shape : Shape g) (k : Row) :
 #print axioms drain_stack
 #print axioms finish_seeds
 #print axioms finish_total
+#print axioms reverse_relabel
+#print axioms seed_fixed
+#print axioms reverse_total
+#print axioms finish_rank_inj
+#print axioms kosaraju_total
+#print axioms round_total
+#print axioms fair_search_total
 end SanguineFairSearch
