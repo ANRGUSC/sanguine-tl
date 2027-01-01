@@ -1596,6 +1596,113 @@ theorem explore_success (base : LabeledBase) (nodes : List RawNode) (fuel head :
       exact ⟨closed, fun x hx => incl x ((scanRow_mem _ _ _ _).mpr (Or.inl hx)),
         fun nd => unique (scanRow_nodup _ _ _ nd)⟩
 
+/-! Finite-domain termination, independent of a prior successful return.
+Stateright-TL Product.lean explore_spec proves closure given success.
+Blood's literal finite guess space admits a domain-size fuel argument. -/
+
+def placeholders (first roots : Nat) : List Vertex :=
+  (List.range roots).map (fun r => ⟨r + first, none⟩)
+
+theorem placeholders_unique (first roots : Nat) : (placeholders first roots).Nodup := by
+  unfold placeholders List.Nodup
+  rw [List.pairwise_map]
+  apply (List.nodup_range (n := roots)).imp
+  intro a b ne eq
+  have heq : a + first = b + first := congrArg Vertex.state eq
+  exact ne (by omega)
+
+def keyDomain (states words : Nat) : List Vertex :=
+  (List.range states).flatMap fun s =>
+    (List.range words).map (fun g => ⟨s, some g⟩)
+
+theorem keyDomain_count (states words : Nat) :
+    (keyDomain states words).length = states * words := by
+  have aux (ss : List Nat) :
+      (ss.flatMap (fun s => (List.range words).map
+        (fun g => (⟨s, some g⟩ : Vertex)))).length = ss.length * words := by
+    induction ss with
+    | nil => simp
+    | cons s ss ih => simp [ih, Nat.succ_mul, Nat.add_comm]
+  simpa [keyDomain] using aux (List.range states)
+
+def domain (first roots states : Nat) (nodes : List RawNode) :=
+  placeholders first roots ++ keyDomain states (combinations nodes)
+
+theorem domain_count (first roots states : Nat) (nodes : List RawNode) :
+    (domain first roots states nodes).length = roots + states * combinations nodes := by
+  simp [domain, placeholders, keyDomain_count]
+
+def TargetsIn (base : LabeledBase) (states : Nat) : Prop :=
+  ∀ s, s < states → ∀ e ∈ base.outgoing s, base.target e < states
+
+theorem domain_state (first roots states : Nat) (nodes : List RawNode)
+    (slice : first + roots ≤ states) (v : Vertex)
+    (mem : v ∈ domain first roots states nodes) : v.state < states := by
+  rcases List.mem_append.mp mem with h | h
+  · obtain ⟨r, hr, rfl⟩ := List.mem_map.mp h
+    have lt := List.mem_range.mp hr
+    change r + first < states
+    omega
+  · obtain ⟨s, hs, h⟩ := List.mem_flatMap.mp h
+    obtain ⟨g, _, rfl⟩ := List.mem_map.mp h
+    exact List.mem_range.mp hs
+
+theorem domain_closed (base : LabeledBase) (nodes : List RawNode)
+    (first roots states : Nat) (slice : first + roots ≤ states)
+    (targets : TargetsIn base states) :
+    Closed base nodes (domain first roots states nodes) := by
+  intro v hv t ht
+  rcases t with ⟨e, g⟩
+  obtain ⟨he, hg, _⟩ := (productRow_spec _ _ _ _ _).mp ht
+  have lt := targets v.state (domain_state _ _ _ _ slice v hv) e he
+  apply List.mem_append.mpr
+  exact Or.inr (List.mem_flatMap.mpr ⟨base.target e, List.mem_range.mpr lt,
+    List.mem_map.mpr ⟨g, List.mem_range.mpr hg, rfl⟩⟩)
+
+theorem explore_total (base : LabeledBase) (nodes : List RawNode) (space : List Vertex)
+    (closed : Closed base nodes space) (fuel head : Nat) (q : List Vertex)
+    (sub : q ⊆ space) (nd : q.Nodup) (cursor : head ≤ q.length)
+    (enough : space.length ≤ head + fuel) :
+    ∃ result, explore base nodes fuel head q = some result := by
+  induction fuel generalizing head q with
+  | zero =>
+    have le := nd.length_le_of_subset sub
+    have h : head = q.length := by omega
+    exact ⟨q, by simp [explore, h]⟩
+  | succ fuel ih =>
+    rw [explore]
+    cases get : q[head]? with
+    | none => exact ⟨q, rfl⟩
+    | some v =>
+      have lt := (List.getElem?_eq_some_iff.mp get).choose
+      have mem : v ∈ space := sub (List.mem_of_getElem? get)
+      let ext := scanRow base (productRow base nodes v) q
+      have sub' : ext ⊆ space := by
+        intro x hx
+        rcases (scanRow_mem _ _ _ x).mp hx with h | ⟨t, ht, rfl⟩
+        · exact sub h
+        · exact closed v mem t ht
+      have cur : head + 1 ≤ ext.length := by
+        obtain ⟨extra, eq⟩ := scanRow_prefix base (productRow base nodes v) q
+        unfold ext
+        rw [eq, List.length_append]
+        omega
+      exact ih (head+1) ext sub' (scanRow_nodup _ _ _ nd) cur (by omega)
+
+theorem product_queue_total (base : LabeledBase) (nodes : List RawNode)
+    (first roots states : Nat) (slice : first + roots ≤ states)
+    (targets : TargetsIn base states) :
+    ∃ result, explore base nodes (roots + states * combinations nodes) 0
+        (placeholders first roots) = some result ∧
+      Closed base nodes result ∧ (∀ v ∈ placeholders first roots, v ∈ result) ∧ result.Nodup := by
+  have nd := placeholders_unique first roots
+  obtain ⟨result, h⟩ := explore_total base nodes _ (domain_closed base nodes first roots states slice targets)
+    (roots + states * combinations nodes) 0 (placeholders first roots)
+    (fun _ hx => List.mem_append.mpr (Or.inl hx)) nd (Nat.zero_le _)
+    (by simp [domain_count])
+  obtain ⟨cl, incl, unique⟩ := explore_success _ _ _ _ _ _ (by intro i hi; omega) h
+  exact ⟨result, h, cl, incl, unique nd⟩
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -1689,5 +1796,12 @@ theorem explore_success (base : LabeledBase) (nodes : List RawNode) (fuel head :
 #print axioms processed_next
 #print axioms processed_closed
 #print axioms explore_success
+#print axioms placeholders_unique
+#print axioms keyDomain_count
+#print axioms domain_count
+#print axioms domain_state
+#print axioms domain_closed
+#print axioms explore_total
+#print axioms product_queue_total
 
 end SanguineLTL
