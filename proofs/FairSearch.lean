@@ -1022,7 +1022,7 @@ theorem chosen_contract (inside : List Nat) (required : List Row)
       | cons e es => simp [ensureEdge]
     | cons x xs =>
       rw [hb] at all
-      exact ⟨by simp,all,fun _ he => he⟩
+      exact ⟨by simp [ensureEdge],all,fun _ he => he⟩
   refine ⟨shape.1,shape.2.1,?_,?_⟩
   · intro r hr
     obtain ⟨e,he,hit⟩ := (firstHit_sound r inside).2 (rq r hr)
@@ -1049,8 +1049,8 @@ theorem selected_witness {g : CSR} {keep : Row} (p : FrozenPartition g keep)
   let chosen := chooseEdges inside required pairs
   have edge : ∃ e, e ∈ chosen := by
     change chosen ≠ [] at ne
-    cases chosen with
-    | nil => exact False.elim (ne rfl)
+    cases hc : chosen with
+    | nil => exact False.elim (ne hc)
     | cons e es => exact ⟨e,by simp⟩
   obtain ⟨e,he⟩ := edge
   obtain ⟨u,hu,_,_,lu,_⟩ := (captured e).mp (sub e he)
