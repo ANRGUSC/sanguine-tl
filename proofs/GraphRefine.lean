@@ -1593,4 +1593,131 @@ theorem returned_reachability [DecidableEq S] {m : Callbacks S A} {lim : Limits}
 #print axioms return_exists
 #print axioms return_with_cap
 #print axioms returned_reachability
+
+/-- Even if initialization stops early, every admitted state is an actual
+root. The converse fails on precisely such truncated initializations. -/
+theorem seed_subset [DecidableEq S] (limit : Nat) (roots : List S) :
+    ∀ xs t, t ∈ (seedStates limit roots xs).2 → t ∈ xs ∨ t ∈ roots := by
+  induction roots with
+  | nil => intro xs t ht; exact Or.inl ht
+  | cons r rs ih =>
+    intro xs t ht
+    cases h : admitRoot limit xs r with
+    | none => exact Or.inl (by simpa [seedStates,h] using ht)
+    | some ys =>
+      simp only [seedStates,h] at ht
+      rcases ih ys t ht with old | later
+      · rcases (root_admission_member limit xs ys r h t).mp old with prev | current
+        · exact Or.inl prev
+        · exact Or.inr (List.mem_cons.mpr (Or.inl current))
+      · exact Or.inr (List.mem_cons_of_mem _ later)
+
+structure PathFacts (m : Callbacks S A) (r : Nat) (b : AdmissionBuffer S A) : Prop where
+  align : b.states.length = b.entries.length
+  parents : ParentOK r b.entries
+  minimal : ∀ i s e, at? b.states i = some s → at? b.entries i = some e → Minimal m s e.rank
+  linked : Linked m r b
+  buffer : BufferOK b.edges b.edges.targets.length
+  unique : b.states.Nodup
+
+theorem padded_facts {m : Callbacks S A} {r : Nat} {b : AdmissionBuffer S A}
+    (h : PathFacts m r b) (head : Nat) : PathFacts m r (padded head b) := by
+  obtain ⟨ok,_,ht,ha,hj⟩ := padding (b.states.length-head) b.edges h.buffer
+  refine ⟨h.align,h.parents,h.minimal,?_,?_,h.unique⟩
+  · intro i s e hr hs he
+    obtain ⟨p,a,hp,hi,hx,hslot,hcall,hstep⟩ := h.linked i s e hr hs he
+    refine ⟨p,a,hp,?_,?_,?_,hcall,hstep⟩
+    · simp only [padded,ht,hi]
+    · simp only [padded,ha,hx]
+    · simp only [padded,hj,hslot]
+  · simp only [padded,ht]
+    exact ok
+
+theorem seed_facts [DecidableEq S] (m : Callbacks S A) (lim : Limits) :
+    PathFacts m (rootCount m lim) (seeded (seedStates lim.states m.initial []).2) := by
+  let xs := (seedStates lim.states m.initial []).2
+  have nd := (roots_seed_bounded lim.states m.initial [] (Or.inr (Nat.zero_le _))
+    (by simp)).2
+  change PathFacts m xs.length (seeded xs)
+  refine ⟨(rootEntries_length _ _).symm,rootEntries_ok _,?_,?_,newBuffer_ok,nd⟩
+  · intro i s e hs he
+    change at? xs i = some s at hs
+    change at? (rootEntries 0 xs.length) i = some e at he
+    have hi := at_some_lt _ _ _ hs
+    rw [rootEntries_lookup _ _ _ hi] at he
+    cases he
+    have hm := seed_subset lim.states m.initial [] s (at_member hs)
+    have hr : s ∈ m.initial := hm.resolve_left (by simp)
+    exact ⟨.root hr,fun _ _ => Nat.zero_le _⟩
+  · intro i s e hr hs _
+    change at? xs i = some s at hs
+    have := at_some_lt _ _ _ hs
+    omega
+
+theorem row_facts [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {head boundary level : Nat} {b : AdmissionBuffer S A} {s : S}
+    (run : BfsPrefix m lim head boundary level b) (hs : at? b.states head = some s) :
+    PathFacts m (rootCount m lim) (commitRow (scanSlots m.step lim s head
+      (rowLevel head boundary level) 0 (m.actions s) b).2) := by
+  obtain ⟨q,hlt⟩ := queue_prepare (bfs_prefix_facts run) (bfs_queue run)
+    (at_some_lt _ _ _ hs)
+  obtain ⟨e,he,rank,path⟩ := queue_head q hlt hs
+  have parent := bfs_parents run
+  have meta := bfs_linked run
+  have qr := scanSlots_queue m lim s head _ _ path (m.actions s) 0 b (fun _ h => h) q
+  have hp := scanSlots_parents m.step lim s head _ _ (m.actions s) 0 b e
+    parent.2 parent.1 he rank
+  have slots : SlotsAt (m.actions s) 0 (m.actions s) := by
+    intro i a h
+    simpa using h
+  have link := scanSlots_linked m lim s head (rowLevel head boundary level)
+    _ _ (m.actions s) 0 b slots hs meta.1 q.align meta.2
+  have ok := scanSlots_close_ok m.step lim s head (rowLevel head boundary level)
+    _ 0 (m.actions s) b meta.1 q.align
+  exact ⟨qr.align,hp,qr.minimal,link,ok.1,qr.unique⟩
+
+theorem return_facts [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {b : AdmissionBuffer S A} {ok : Bool} (r : Returned m lim ok b) :
+    PathFacts m (rootCount m lim) b := by
+  cases r with
+  | empty h =>
+    have facts := seed_facts m lim
+    simpa only [h,seedStates] using facts
+  | rootCut hs =>
+    have facts := seed_facts m lim
+    rw [hs] at facts
+    exact padded_facts facts _
+  | rowCut run hs cut =>
+    have facts := row_facts run hs
+    rw [cut] at facts
+    exact padded_facts facts _
+  | done run _ =>
+    have q := bfs_queue run
+    have h := bfs_linked run
+    exact padded_facts ⟨q.align,(bfs_parents run).2,q.minimal,h.2,h.1,q.unique⟩ _
+
+/-- Includes cut root loops and cuts during any row. The parent metadata
+is linked to real transitions even when the verdict must be inconclusive. -/
+theorem returned_shortest [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {b : AdmissionBuffer S A} {ok : Bool} (r : Returned m lim ok b)
+    (i : Nat) (s : S) (hs : at? b.states i = some s) :
+    Linked m (rootCount m lim) b ∧
+    ∃ path d, parentPath b.entries (rootCount m lim) (i+1) i = some path ∧
+      ParentWalk b.entries (rootCount m lim) path i ∧
+      path.length = d+1 ∧ Minimal m s d := by
+  have q := return_facts r
+  have hi := at_some_lt _ _ _ hs
+  rw [q.align] at hi
+  have he : at? b.entries i = some b.entries[i] := by
+    rw [at_option,List.getElem?_eq_getElem hi]
+  obtain ⟨path,hp,hw,hl⟩ := parent_path_exact _ _ q.parents (i+1) i _
+    (Nat.lt_succ_self _) he
+  exact ⟨q.linked,path,_,hp,hw,hl,q.minimal i s _ hs he⟩
+
+#print axioms seed_subset
+#print axioms padded_facts
+#print axioms seed_facts
+#print axioms row_facts
+#print axioms return_facts
+#print axioms returned_shortest
 end SanguineGraphRefine
