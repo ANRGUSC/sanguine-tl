@@ -2459,6 +2459,107 @@ theorem toBase_targets (b : RealInput) (tlc : Bool) (q : EvalQuery) (valid : Inp
     TargetsIn (toBase b tlc q) b.states :=
   fun s hs e he => (completed_bounds b tlc valid s hs e he).2.1
 
+theorem atom_label_exact (b : RealInput) (tlc : Bool) (q : EvalQuery)
+    (valid : ValidEval b.states b.count q) (s : Nat) (hs : s < b.states)
+    (i : Nat) (hi : i < q.atoms.length) :
+    q.atoms[i][s]? = some ((toBase b tlc q).atom s i) := by
+  have width := valid.2.1 q.atoms[i] (List.getElem_mem hi)
+  have lt : s < q.atoms[i].length := by omega
+  simp [toBase, readBit, hi, lt]
+
+theorem step_label_exact (b : RealInput) (tlc : Bool) (q : EvalQuery)
+    (valid : ValidEval b.states b.count q) (input : InputOK b)
+    (s : Nat) (hs : s < b.states) (e : Nat) (he : e ∈ completedOut b tlc s)
+    (i : Nat) (hi : i < q.steps.length) :
+    match (completedSlot b tlc e).realIndex with
+    | none => (toBase b tlc q).step e i = false
+    | some j => q.steps[i][j]? = some ((toBase b tlc q).step e i) := by
+  have width := valid.2.2.1 q.steps[i] (List.getElem_mem hi)
+  simp only [toBase, takenAt, baseLabels, originalIndex_spec b tlc input s hs e he]
+  cases h : (completedSlot b tlc e).realIndex with
+  | none => rfl
+  | some j =>
+    have lt : j < q.steps[i].length := by
+      rw [width]
+      exact (completed_bounds b tlc input s hs e he).2.2 j h
+    simp [hi, readBit, lt]
+
+theorem fair_label_exact (b : RealInput) (tlc : Bool) (input : InputOK b)
+    (s : Nat) (hs : s < b.states) (e : Nat) (he : e ∈ completedOut b tlc s)
+    (row : List Bool) (width : row.length = b.count) :
+    (activeAt (baseLabels b tlc) row s = true ↔
+        enabled (completeRow tlc s (b.row s)) (fun j => readBit row j = true) s) ∧
+    (match (completedSlot b tlc e).realIndex with
+      | none => takenAt (baseLabels b tlc) row e = false
+      | some j => row[j]? = some (takenAt (baseLabels b tlc) row e)) := by
+  refine ⟨rowActive_spec tlc s (b.row s) (readBit row), ?_⟩
+  simp only [takenAt, baseLabels, originalIndex_spec b tlc input s hs e he]
+  cases h : (completedSlot b tlc e).realIndex with
+  | none => rfl
+  | some j =>
+    have lt : j < row.length := by
+      rw [width]
+      exact (completed_bounds b tlc input s hs e he).2.2 j h
+    simp [readBit, lt]
+
+theorem raw_valid_iff (q : EvalQuery) (f : FairInput) (n m : Nat) :
+    (checkEval n m q && checkFair m f) = true ↔ ValidEval n m q ∧ ValidFair m f := by
+  rw [Bool.and_eq_true, checkEval_correct, checkFair_correct]
+
+theorem last_node_exists (b : RealInput) (q : EvalQuery)
+    (valid : ValidEval b.states b.count q) :
+    ∃ n, q.nodes[q.nodes.length - 1]? = some n := by
+  have pos := List.length_pos_iff.mpr valid.1
+  have lt : q.nodes.length - 1 < q.nodes.length := by omega
+  exact ⟨_, List.getElem?_eq_some_iff.mpr ⟨lt, rfl⟩⟩
+
+/-- A source-level input row, a query without copied fairness classes
+and a separately supplied fairness table share the same completed base.
+All returned successful products are exact for each root. -/
+theorem rooted_product_iff (b : RealInput) (tlc : Bool) (input : InputOK b)
+    (q : EvalQuery) (f : FairInput) (lim : Limits)
+    (first roots : Nat) (slice : first + roots ≤ b.states)
+    (valid : ValidEval b.states b.count q) (ok : combinations q.nodes ≠ 0)
+    (out : Progress)
+    (run : limitedProduct (toBase b tlc q) q.nodes lim first roots b.states = some (.ok out))
+    (r : Nat) (hr : r < roots) :
+    acceptsAt (toBase b tlc q) q.nodes out.queue (baseLabels b tlc) f r ↔
+      ∃ s e, s 0 = r + first ∧ fairRun (baseLabels b tlc) f s e ∧
+        BaseWalk (toBase b tlc q) s e ∧
+        ¬ semantic (asStreams (fun t => (toBase b tlc q).atom (s t)))
+          (asStreams (fun t => (toBase b tlc q).step (e t))) q.nodes (q.nodes.length - 1) 0 := by
+  obtain ⟨root, idx⟩ := last_node_exists b q valid
+  exact acceptsAt_iff _ _ _ _ _ _ _ _ _ _ slice (toBase_targets b tlc q input)
+    valid.2.2.2 root idx ok out run r hr
+
+theorem completed_has_edge (b : RealInput) (tlc : Bool) (s : Nat) (hs : s < b.states) :
+    ∃ e, e ∈ completedOut b tlc s := by
+  have pos := List.length_pos_iff.mpr (completeRow_nonempty tlc s (b.row s))
+  obtain ⟨a, mem⟩ := List.length_pos_iff_exists_mem.mp pos
+  obtain ⟨e, he, _⟩ := (completed_slot_iff b tlc s hs a).mpr mem
+  exact ⟨e, he⟩
+
+theorem base_path_exists (base : LabeledBase) (states start : Nat)
+    (init : start < states) (targets : TargetsIn base states)
+    (total : ∀ s, s < states → ∃ e, e ∈ base.outgoing s) :
+    ∃ s e, s 0 = start ∧ BaseWalk base s e := by
+  let edge := fun i : Fin states => Classical.choose (total i.val i.isLt)
+  have legal (i : Fin states) : edge i ∈ base.outgoing i.val :=
+    Classical.choose_spec (total i.val i.isLt)
+  let next := fun i : Fin states =>
+    (⟨base.target (edge i), targets i.val i.isLt _ (legal i)⟩ : Fin states)
+  let walk := fun t : Nat => Nat.rec (motive := fun _ => Fin states)
+    ⟨start, init⟩ (fun _ i => next i) t
+  exact ⟨fun t => (walk t).val, fun t => edge (walk t), rfl,
+    fun t => ⟨legal (walk t), rfl⟩⟩
+
+theorem no_fairness_nonvacuous (b : RealInput) (tlc : Bool) (input : InputOK b)
+    (q : EvalQuery) (start : Nat) (init : start < b.states) :
+    ∃ s e, s 0 = start ∧ fairRun (baseLabels b tlc) ⟨[], []⟩ s e ∧ BaseWalk (toBase b tlc q) s e := by
+  obtain ⟨s,e,h,w⟩ := base_path_exists _ _ _ init (toBase_targets b tlc q input)
+    (completed_has_edge b tlc)
+  exact ⟨s, e, h, by simp [fairRun], w⟩
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -2593,5 +2694,14 @@ theorem toBase_targets (b : RealInput) (tlc : Bool) (q : EvalQuery) (valid : Inp
 #print axioms completed_bounds
 #print axioms originalIndex_spec
 #print axioms toBase_targets
+#print axioms atom_label_exact
+#print axioms step_label_exact
+#print axioms fair_label_exact
+#print axioms raw_valid_iff
+#print axioms last_node_exists
+#print axioms rooted_product_iff
+#print axioms completed_has_edge
+#print axioms base_path_exists
+#print axioms no_fairness_nonvacuous
 
 end SanguineLTL
