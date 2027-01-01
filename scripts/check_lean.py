@@ -2,6 +2,7 @@
 """Clean, dependency-ordered checks using the pinned Lean compiler."""
 import argparse
 import graphlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -160,21 +161,168 @@ def source_guard(path):
         raise CheckError(f"forbidden proof token {match[0]}: {path}")
 
 
-def audit_log(output):
+# Baseline fc6cce4f, pinned Lean 4.36.0, job 164347465582. Inspired by
+# stateright-tl@5b822db verification/check.sh, lean/Proofs/Audit.lean and
+# lean/audit.expected. Bind the complete baseline sources (including the
+# statements and underlying definitions) and exact #print outputs. Review
+# intentional changes to these pins alongside the corresponding proof diff.
+BASELINE = {'Bounded': ('0aa09d45157e0db78049948ce87b69f6a043a2939e24a98d8f9de290ae07c226',
+             ["'Bounded.closedSafe' depends on axioms: [propext, Quot.sound]",
+              "'Bounded.replayRefutes' does not depend on any axioms",
+              "'Bounded.restrictedProbe' does not depend on any axioms"]),
+ 'CTL': ('88bb6412b654cf5935866673d2bb5de7a5a00cfe0bc7559bee4ff92799a3de6c',
+         ["'SanguineCTL.eval_spec' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.checkUntil_sound' depends on axioms: [propext, Quot.sound]",
+          "'SanguineCTL.checkUntil_complete' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.checkLabels_sound' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.checkLabels_complete' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.eu_path' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.au_path' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.eg_path' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.ag_path' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.discovery_checked' depends on axioms: [propext, Quot.sound]",
+          "'SanguineCTL.Worklist.reverse_ok' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.Worklist.solve_eq_approx' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.Worklist.tick_ok' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.Worklist.finishes' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.Worklist.solve_checked' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.Worklist.solve_correct' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.Worklist.solveOn_finishes' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.Worklist.solveOn_correct' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.Worklist.solveOn_eq_approx' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.completeGraph_total' depends on axioms: [propext, Quot.sound]",
+          "'SanguineCTL.reverseNext_spec' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.queueEval_eq_eval' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.queueEval_spec' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.verifyRoots_spec' depends on axioms: [propext, Classical.choice, Quot.sound]",
+          "'SanguineCTL.completedQueue_spec' depends on axioms: [propext, Classical.choice, Quot.sound]"]),
+ 'Fair': ('a9c89552c67f99a494e688c14ffca16d8bf3a4f6bc166464f12c068b056d14c9',
+          ["'SanguineFair.legal_iff_row' depends on axioms: [propext, Quot.sound]",
+           "'SanguineFair.assemble' depends on axioms: [propext, Quot.sound]",
+           "'SanguineFair.component_witness' depends on axioms: [propext, Quot.sound]",
+           "'SanguineFair.follow_correct' depends on axioms: [propext]",
+           "'SanguineFair.walk_append' does not depend on any axioms",
+           "'SanguineFair.walk_repeat' does not depend on any axioms",
+           "'SanguineFair.replay_unroll' depends on axioms: [propext, Quot.sound]",
+           "'SanguineFair.acceptance_correct' depends on axioms: [propext, Quot.sound]",
+           "'SanguineFair.replay_correct' depends on axioms: [propext, Quot.sound]",
+           "'SanguineFair.recurs_iff_hit' depends on axioms: [propext, Classical.choice, Quot.sound]",
+           "'SanguineFair.cycle_fair_iff' depends on axioms: [propext, Classical.choice, Quot.sound]",
+           "'SanguineFair.replay_sound' depends on axioms: [propext, Classical.choice, Quot.sound]",
+           "'SanguineFair.weak_row_correct' depends on axioms: [propext, Classical.choice, Quot.sound]",
+           "'SanguineFair.prune_safe' depends on axioms: [propext, Classical.choice, Quot.sound]",
+           "'SanguineFair.missing_required' does not depend on any axioms"]),
+ 'Graph': ('bd6541e525dd20ed6a61fb1665c13243e2c41ba475a8eb2f3c06bc3675310d55',
+           ["'SanguineGraph.exactReachability' depends on axioms: [propext, Quot.sound]",
+            "'SanguineGraph.shortest' depends on axioms: [propext, Quot.sound]",
+            "'SanguineGraph.invariantCorrect' depends on axioms: [propext, Quot.sound]",
+            "'SanguineGraph.targetCorrect' depends on axioms: [propext, Quot.sound]",
+            "'SanguineGraph.partialGuard' does not depend on any axioms"]),
+ 'Planner': ('c173731ce3062dabeafd786ca12004ff2c2a65be5138c015fe9350a3928993fe',
+             ["'Planner.stateOnly' depends on axioms: [propext]",
+              "'Planner.extendEdge' depends on axioms: [propext, Classical.choice, Quot.sound]",
+              "'Planner.scanCorrect' depends on axioms: [propext, Classical.choice, Quot.sound]",
+              "'Planner.lassoRefutation' depends on axioms: [propext, Classical.choice, Quot.sound]",
+              "'Planner.fairGuard' depends on axioms: [propext, Classical.choice, Quot.sound]",
+              "'Planner.dispatchSound' depends on axioms: [propext, Classical.choice, Quot.sound]",
+              "'Planner.noFairRun' does not depend on any axioms",
+              "'Planner.fairnessCounterexample' depends on axioms: [propext]"]),
+ 'StarCompose': ('80ea96707422a6da14c6fbbfcec1d090f31dd8f23a6cd031faa71a4309877cc4',
+                 ["'StarCompose.flattenCorrect' depends on axioms: [propext, Classical.choice, Quot.sound]",
+                  "'StarCompose.stateOnlyCorrect' depends on axioms: [propext, Quot.sound]"]),
+ 'Temporal': ('509b2c79ae92fd4ae751253e1cf9af9bb294ecbd7caac016fdf488891a359fa8',
+              ["'SanguineTemporal.muCorrect' depends on axioms: [propext, Classical.choice, Quot.sound]",
+               "'SanguineTemporal.untilLocal' depends on axioms: [propext, Classical.choice, Quot.sound]",
+               "'SanguineTemporal.untilJustice' depends on axioms: [propext, Classical.choice, Quot.sound]",
+               "'SanguineTemporal.nuCorrect' depends on axioms: [propext, Classical.choice, Quot.sound]",
+               "'SanguineTemporal.weakUntilCorrect' depends on axioms: [propext, Classical.choice, Quot.sound]",
+               "'SanguineTemporal.eventuallyCorrect' depends on axioms: [propext, Classical.choice, Quot.sound]",
+               "'SanguineTemporal.globallyCorrect' depends on axioms: [propext, Classical.choice, Quot.sound]",
+               "'SanguineTemporal.addBasinInvariant' does not depend on any axioms",
+               "'SanguineTemporal.freshCycle' does not depend on any axioms",
+               "'SanguineTemporal.cycleUniform' does not depend on any axioms",
+               "'SanguineTemporal.basinsCorrect' depends on axioms: [propext, Classical.choice, Quot.sound]",
+               "'SanguineTemporal.quantifierPolarity' depends on axioms: [propext, Classical.choice, Quot.sound]"])}
+
+
+def audit_log(output, expected=None, requests=None):
     if re.search(r"sorryAx|^axiom ", output, re.MULTILINE):
         raise CheckError("forbidden axiom/sorry diagnostic")
+    reports = []
+    names = []
     for line in output.splitlines():
-        if "depends on axioms:" not in line:
+        if "depends on axioms:" not in line and "does not depend on any axioms" not in line:
             continue
-        match = re.search(r"depends on axioms:\s*\[([^\]]*)\]\s*$", line)
+        match = re.fullmatch(r"'(.+)' (?:depends on axioms: \[([^\]]+)\]|does not depend on any axioms)", line)
         if match is None:
             raise CheckError(f"unrecognized axiom report: {line}")
-        actual = {a.strip() for a in match[1].split(",") if a.strip()}
+        actual = set(match[2].split(", ")) if match[2] else set()
         if actual - AXIOMS:
             raise CheckError(f"unapproved reported axioms: {sorted(actual - AXIOMS)}")
+        names.append(match[1])
+        reports.append(line)
+    # A fixture or helper module may explicitly request zero printed reports.
+    # Every constant still undergoes the independent environment check below.
+    if not reports and requests != []:
+        raise CheckError("missing axiom reports")
+    if requests is not None and (len(names) != len(requests) or any(
+            name != req and not name.endswith("." + req)
+            for name, req in zip(names, requests))):
+        raise CheckError("printed report count or target differs from source")
+    if expected is not None and reports != expected:
+        raise CheckError("printed axiom reports differ from reviewed baseline")
 
 
-def check(root, log=None):
+def check_baseline(modules):
+    for module, (digest, reports) in BASELINE.items():
+        if module not in modules or not reports:
+            raise CheckError(f"missing baseline module or reports: {module}")
+        if hashlib.sha256(modules[module].read_bytes()).hexdigest() != digest:
+            raise CheckError(f"review changed Lean statements/source and update baseline: {module}")
+
+
+# This inspector lives outside the project, so proof files cannot omit it by
+# deleting a #print. Use the full imported environment (ordinary non-module
+# file) and the module's actual constants, not namespace or visibility guesses.
+INSPECT = r"""
+open Lean
+set_option maxHeartbeats 0 in
+run_cmd do
+  let env ← getEnv
+  let wanted : List String := __MODULES__
+  for modName in wanted do
+    let some idx := env.header.moduleNames.findIdx? (fun n => n.toString == modName)
+      | throwError "missing imported proof module {modName}"
+    let mut total := 0
+    let mut hiddenCount := 0
+    for info in env.header.moduleData[idx]!.constants do
+      total := total + 1
+      if isPrivateName info.name then
+        hiddenCount := hiddenCount + 1
+      if let .axiomInfo _ := info then
+        throwError "project axiom {info.name}"
+      for ax in (← collectAxioms info.name) do
+        unless #[`propext, `Classical.choice, `Quot.sound].contains ax do
+          throwError "unapproved dependency {ax} in {info.name}"
+    IO.println s!"ENV-AUDIT {modName} {total} {hiddenCount}"
+"""
+
+
+def audit_environment(output, order, env, log, fixture=False):
+    audit = output / "InspectProject.lean"
+    audit.write_text("import Lean\n" + "".join(f"import {m}\n" for m in order)
+                     + INSPECT.replace("__MODULES__", json.dumps(order)), encoding="utf-8")
+    stdout, stderr = command(["-R", output, "-DwarningAsError=true", audit], env, log)
+    records = re.findall(r"^ENV-AUDIT (\S+) ([0-9]+) ([0-9]+)$", stdout, re.MULTILINE)
+    if stderr.strip() or [m for m, _, _ in records] != order:
+        raise CheckError("incomplete or unexpected environment audit output")
+    if not any(int(total) for _, total, _ in records):
+        raise CheckError("empty declaration inventory")
+    if fixture and not any(int(hidden) for _, _, hidden in records):
+        raise CheckError("missing private declaration in fixture")
+
+
+def check(root, log=None, *, fixture=False):
     if root.resolve() != root.absolute() or not root.is_dir():
         raise CheckError(f"invalid or aliased proof root: {root}")
     root = root.resolve()
@@ -186,6 +334,8 @@ def check(root, log=None):
         if not libdir.is_dir():
             raise CheckError(f"invalid pinned Lean libdir: {libdir}")
         modules = discover(root, libdir)
+        if not fixture:
+            check_baseline(modules)
         dag = {}
         for module, path in modules.items():
             deps = imports(path, env)
@@ -206,14 +356,17 @@ def check(root, log=None):
                 ["-R", root, "-DwarningAsError=true", "-o", path, modules[module]], env, log)
             if log is None and stdout:
                 log_line(None, stdout.rstrip())
-            audit_log(stdout + "\n" + stderr)
+            requests = re.findall(r"(?m)^\s*#print\s+axioms\s+(\S+)", source_code(
+                modules[module].read_text(encoding="utf-8")))
+            expected = None if fixture else BASELINE.get(module, (None, None))[1]
+            audit_log(stdout + "\n" + stderr, expected, requests)
             if not path.is_file():
                 raise CheckError(f"missing freshly built artifact: {path}")
         if set(order) != set(modules) or len(order) != len(modules):
             raise CheckError("incomplete proof build")
         log_line(log, f"Kernel-checked {len(order)} modules in dependency order.")
-        log_line(log, "Audit scope: source token guards and printed axiom reports only; "
-                 "not an exhaustive environment/private declaration audit.")
+        audit_environment(output, order, env, log, fixture)
+        log_line(log, "Checked module declarations and transitive axioms, including private declarations.")
         return order
 
 
@@ -227,7 +380,7 @@ def self_test():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(body, encoding="utf-8")
             try:
-                result = check(root)
+                result = check(root, fixture=True)
             except CheckError as exc:
                 if expected_error is None or expected_error not in str(exc):
                     raise
@@ -237,11 +390,21 @@ def self_test():
                 raise CheckError(f"negative fixture unexpectedly passed: {expected_error}")
             return result
 
+    good = "'t' does not depend on any axioms"
+    audit_log(good, [good], ["t"])
+    for output in ("", "no reports", good + "\n" + good, good.replace("'t'", "'u'"),
+                   "'t' depends on axioms: [propext]", "'t' depends on axioms: [Bad]"):
+        try:
+            audit_log(output, [good], ["t"])
+        except CheckError:
+            continue
+        raise CheckError(f"bad audit output accepted: {output!r}")
+
     positive = fixture({
         "A.lean": "import Z\nimport Nest.Middle\ntheorem a : True := by exact z\n#print axioms a\n",
         "Z.lean": "theorem z : True := by trivial\n",
         "Nest/Middle.lean": "import Z\ntheorem middle : True := z\n",
-        "Orphan.lean": "theorem orphan : True := by trivial\n",
+        "Orphan.lean": "private theorem orphan : True := by trivial\n",
     })
     if set(positive) != {"A", "Z", "Nest.Middle", "Orphan"} or not (
             positive.index("Z") < positive.index("Nest.Middle") < positive.index("A")):
@@ -281,7 +444,7 @@ def self_test():
         try:
             (root / "A.lean").write_text("import SanguineMissing\n", encoding="utf-8")
             try:
-                check(root)
+                check(root, fixture=True)
             except CheckError as exc:
                 if "missing import SanguineMissing" not in str(exc):
                     raise
@@ -295,7 +458,7 @@ def self_test():
                 os.environ["LEAN_PATH"] = previous
         (root / "Alias.lean").symlink_to(root / "A.lean")
         try:
-            check(root)
+            check(root, fixture=True)
         except CheckError as exc:
             if "symlink in proof tree" not in str(exc):
                 raise
