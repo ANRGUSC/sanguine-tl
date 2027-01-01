@@ -71,10 +71,20 @@ pub fn research_direct(offsets: Vec<u64>, targets: Vec<u64>) -> Graph<u64, u64> 
     let n = offsets.len() - 1
     if offsets[n] != targets.len() { return rejected_table() }
     let g: Graph<u64, u64> = Graph {
-        states: [0u64], offsets: [0u64], targets: [], actions: [],
         roots: 1, depth: 0, complete: true,
-        parents: [0u64], incoming: [0u64], slots: [0u64],
+        states: std.Vec.with_capacity<u64>(n),
+        offsets: std.Vec.with_capacity<u64>(n + 1),
+        parents: std.Vec.with_capacity<u64>(n),
+        incoming: std.Vec.with_capacity<u64>(n),
+        slots: std.Vec.with_capacity<u64>(n),
+        targets: std.Vec.with_capacity<u64>(targets.len()),
+        actions: std.Vec.with_capacity<u64>(targets.len()),
     }
+    g.states.push(0u64)
+    g.offsets.push(0u64)
+    g.parents.push(0u64)
+    g.incoming.push(0u64)
+    g.slots.push(0u64)
     let level = 0u64
     let layer_end = 1u64
     for head in 0u64..n {
@@ -115,4 +125,14 @@ test "direct import validates the admission frontier and preserves parallel acti
     let malformed = research_direct([0,2,1], [1])
     assert !empty.complete && !bad.complete && !unreachable.complete
     assert !skipped.complete && !malformed.complete
+}
+
+test "direct import handles a lone deadlock and records BFS parents across layers" {
+    let one = research_direct([0,0], [])
+    assert one.complete && one.states.len() == 1 && one.depth == 0
+    assert one.offsets.len() == 2 && one.offsets[1] == 0 && one.actions.len() == 0
+    let g = research_direct([0,3,4,5,5], [1,1,2,3,3])
+    assert g.complete && g.depth == 2 && g.parents[3] == 1
+    assert g.incoming[3] == 3 && g.slots[2] == 2 && g.actions[1] == 1
+    assert g.offsets[4] == 5 && path(g, 3).len() == 3
 }
