@@ -1397,7 +1397,7 @@ theorem candidatePairs_count (base : LabeledBase) (nodes : List RawNode) (v : Ve
   generalize base.outgoing v.state = edges
   induction edges with
   | nil => simp
-  | cons e es ih => simp [ih, Nat.succ_mul]
+  | cons e es ih => simp [ih, Nat.succ_mul, Nat.add_comm]
 
 def successor (base : LabeledBase) (trial : Nat × Nat) : Vertex :=
   ⟨base.target trial.1, some trial.2⟩
@@ -1436,14 +1436,14 @@ theorem row_walk_iff (base : LabeledBase) (nodes : List RawNode) (s e g : Nat �
       exact ⟨by simpa [projected_state] using (row t).1, congrArg Vertex.state (run t).2⟩
     · simpa [trialOK, compatible, projectedVertex, edgeValues] using (row 0).2.2
     · intro t
-      simpa [trialOK, compatible, projectedVertex, edgeValues] using (row (t+1)).2.2
+      exact of_decide_eq_true (row (t+1)).2.2
   · rintro ⟨walk, bound, init, step⟩ t
     refine ⟨(productRow_spec _ _ _ _ _).mpr ⟨?_, bound t, ?_⟩, ?_⟩
     · rw [projected_state]
       exact (walk t).1
     · cases t with
       | zero => simpa [trialOK, compatible, projectedVertex, edgeValues] using init
-      | succ t => simpa [trialOK, compatible, projectedVertex, edgeValues] using step t
+      | succ t => exact decide_eq_true (step t)
     · simp [successor, projectedVertex, (walk t).2]
 
 def RowJustice (base : LabeledBase) (nodes : List RawNode) (s e g : Nat → Nat) : Prop :=
@@ -1465,6 +1465,136 @@ theorem row_accepting_iff (base : LabeledBase) (nodes : List RawNode)
     exact ⟨bw, g, hg, init, matchesNext, just⟩
   · rintro ⟨bw, g, hg, init, matchesNext, just⟩
     exact ⟨g, (row_walk_iff _ _ _ _ _).mpr ⟨bw, hg, init, matchesNext⟩, just⟩
+
+/-! Breadth-first queue for successful, untruncated traversal.
+Stateright-TL Product.lean intern_spec, Larger.trans and explore_loop_spec
+suggest keeping a processed prefix and extending coverage monotonically.
+Here roots and keys are disjoint by construction. A membership test on
+vertices with a present word therefore ignores the root placeholders.
+The following queue model abstracts map lookup by a list search. -/
+
+def addVertex (queue : List Vertex) (v : Vertex) :=
+  if v ∈ queue then queue else queue ++ [v]
+
+def scanRow (base : LabeledBase) : List (Nat × Nat) → List Vertex → List Vertex
+  | [], q => q
+  | t :: ts, q => scanRow base ts (addVertex q (successor base t))
+
+theorem scanRow_prefix (base : LabeledBase) (trials : List (Nat × Nat)) (q : List Vertex) :
+    ∃ extra, scanRow base trials q = q ++ extra := by
+  induction trials generalizing q with
+  | nil => exact ⟨[], by simp [scanRow]⟩
+  | cons t ts ih =>
+    rw [scanRow]
+    obtain ⟨extra, eq⟩ := ih (addVertex q (successor base t))
+    rw [eq, addVertex]
+    split
+    · exact ⟨extra, rfl⟩
+    · exact ⟨successor base t :: extra, by simp⟩
+
+theorem scanRow_mem (base : LabeledBase) (trials : List (Nat × Nat)) (q : List Vertex)
+    (v : Vertex) :
+    v ∈ scanRow base trials q ↔
+      v ∈ q ∨ ∃ t ∈ trials, successor base t = v := by
+  induction trials generalizing q with
+  | nil => simp [scanRow]
+  | cons t ts ih =>
+    rw [scanRow, ih, addVertex]
+    by_cases seen : successor base t ∈ q
+    · rw [ite_eq_left seen]
+      simp only [List.mem_cons, or_and_right, exists_or, exists_eq_left]
+      by_cases eq : successor base t = v
+      · subst v
+        simp [seen]
+      · simp [eq]
+    · rw [ite_eq_right seen]
+      simp [eq_comm, or_assoc]
+
+theorem scanRow_nodup (base : LabeledBase) (trials : List (Nat × Nat))
+    (q : List Vertex) (nd : q.Nodup) : (scanRow base trials q).Nodup := by
+  induction trials generalizing q with
+  | nil => exact nd
+  | cons t ts ih =>
+    rw [scanRow]
+    apply ih
+    unfold addVertex
+    split
+    · exact nd
+    · rename_i fresh
+      refine List.nodup_append.mpr ⟨nd, by simp, ?_⟩
+      intro a ha b hb
+      have eq : b = successor base t := by simpa using hb
+      subst b
+      intro bad
+      exact fresh (bad ▸ ha)
+
+def processed (base : LabeledBase) (nodes : List RawNode) (q : List Vertex) (head : Nat) :=
+  ∀ i, i < head → ∀ v, q[i]? = some v →
+    ∀ t ∈ productRow base nodes v, successor base t ∈ q
+
+theorem processed_next (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (head : Nat) (v : Vertex) (get : q[head]? = some v)
+    (prior : processed base nodes q head) :
+    processed base nodes (scanRow base (productRow base nodes v) q) (head+1) := by
+  have lt := (List.getElem?_eq_some_iff.mp get).choose
+  obtain ⟨extra, eq⟩ := scanRow_prefix base (productRow base nodes v) q
+  intro i hi u atU t ht
+  rw [eq, List.getElem?_append_left (by omega)] at atU
+  apply (scanRow_mem _ _ _ _).mpr
+  by_cases same : i = head
+  · subst i
+    rw [get] at atU
+    have vu := Option.some.inj atU
+    subst u
+    exact Or.inr ⟨t, ht, rfl⟩
+  · exact Or.inl (prior i (by omega) u atU t ht)
+
+def explore (base : LabeledBase) (nodes : List RawNode) :
+    Nat → Nat → List Vertex → Option (List Vertex)
+  | 0, head, q => if head = q.length then some q else none
+  | fuel+1, head, q =>
+    match q[head]? with
+    | none => some q
+    | some v => explore base nodes fuel (head+1) (scanRow base (productRow base nodes v) q)
+
+def Closed (base : LabeledBase) (nodes : List RawNode) (q : List Vertex) :=
+  ∀ v ∈ q, ∀ t ∈ productRow base nodes v, successor base t ∈ q
+
+theorem processed_closed (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (head : Nat) (prior : processed base nodes q head) (done : q.length ≤ head) :
+    Closed base nodes q := by
+  intro v mem
+  obtain ⟨i, get⟩ := List.mem_iff_getElem?.mp mem
+  have lt := (List.getElem?_eq_some_iff.mp get).choose
+  exact prior i (by omega) v get
+
+theorem explore_success (base : LabeledBase) (nodes : List RawNode) (fuel head : Nat)
+    (q result : List Vertex) (prior : processed base nodes q head)
+    (success : explore base nodes fuel head q = some result) :
+    Closed base nodes result ∧ (∀ v ∈ q, v ∈ result) ∧ (q.Nodup → result.Nodup) := by
+  induction fuel generalizing head q with
+  | zero =>
+    rw [explore] at success
+    split at success
+    · rename_i heq
+      obtain rfl := Option.some.inj success
+      exact ⟨processed_closed _ _ _ _ prior (by omega), fun _ h => h, fun h => h⟩
+    · contradiction
+  | succ fuel ih =>
+    rw [explore] at success
+    cases get : q[head]? with
+    | none =>
+      rw [get] at success
+      have eq : q = result := Option.some.inj success
+      subst result
+      exact ⟨processed_closed _ _ _ _ prior (List.getElem?_eq_none_iff.mp get),
+        fun _ h => h, fun h => h⟩
+    | some v =>
+      rw [get] at success
+      obtain ⟨closed, incl, unique⟩ :=
+        ih _ _ (processed_next base nodes q head v get prior) success
+      exact ⟨closed, fun x hx => incl x ((scanRow_mem _ _ _ _).mpr (Or.inl hx)),
+        fun nd => unique (scanRow_nodup _ _ _ nd)⟩
 
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
@@ -1553,5 +1683,11 @@ theorem row_accepting_iff (base : LabeledBase) (nodes : List RawNode)
 #print axioms projected_state
 #print axioms row_walk_iff
 #print axioms row_accepting_iff
+#print axioms scanRow_prefix
+#print axioms scanRow_mem
+#print axioms scanRow_nodup
+#print axioms processed_next
+#print axioms processed_closed
+#print axioms explore_success
 
 end SanguineLTL
