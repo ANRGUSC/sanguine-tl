@@ -1970,4 +1970,84 @@ theorem scan_segment [DecidableEq S] (m : Callbacks S A) (lim : Limits)
             exact .take hs (hit.mono pre) tail
 
 #print axioms scan_segment
+
+def RowAt (m : Callbacks S A) (b : AdmissionBuffer S A) (i : Nat) (ok : Bool) : Prop :=
+  ∃ s lo hi, at? b.states i = some s ∧ at? b.edges.offsets i = some lo ∧
+    at? b.edges.offsets (i+1) = some hi ∧ Segment m s b lo 0 (m.actions s) hi ok
+
+structure RowsDone (m : Callbacks S A) (b : AdmissionBuffer S A) (head : Nat) : Prop where
+  count : b.edges.offsets.length = head+1
+  last : at? b.edges.offsets head = some b.edges.targets.length
+  exactRows : ∀ i, i < head → RowAt m b i true
+
+theorem row_preserve {m : Callbacks S A} {b c : AdmissionBuffer S A}
+    {i : Nat} {ok : Bool} (h : RowAt m b i ok) (pre : Preserves b c)
+    (offs : ∀ j x, at? b.edges.offsets j = some x → at? c.edges.offsets j = some x) :
+    RowAt m c i ok := by
+  obtain ⟨s,lo,hi,hs,hlo,hhi,seg⟩ := h
+  exact ⟨s,lo,hi,pre.state _ _ hs,offs _ _ hlo,offs _ _ hhi,seg.mono pre⟩
+
+theorem rows_append [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {b c : AdmissionBuffer S A} {s : S} {head level : Nat} {ok : Bool}
+    (done : RowsDone m b head) (buf : BufferOK b.edges b.edges.targets.length)
+    (hs : at? b.states head = some s)
+    (scan : scanSlots m.step lim s head level 0 (m.actions s) b = (ok,c)) :
+    (commitRow c).edges.offsets.length = head+2 ∧
+    at? (commitRow c).edges.offsets (head+1) = some c.edges.targets.length ∧
+    (∀ i, i < head → RowAt m (commitRow c) i true) ∧
+    RowAt m (commitRow c) head ok := by
+  have pre := scan_preserves m lim s head level (m.actions s) 0 b
+  have same := (scanSlots_edge_count m.step lim s head level (m.actions s) 0 b).1
+  have seg := scan_segment m lim s head level _ (m.actions s) 0 b buf
+  rw [scan] at pre same seg
+  change c.edges.offsets = b.edges.offsets at same
+  have off : (commitRow c).edges.offsets = b.edges.offsets ++ [c.edges.targets.length] := by
+    simp [commitRow,closeRow,same]
+  have keep : ∀ j x, at? b.edges.offsets j = some x →
+      at? (commitRow c).edges.offsets j = some x := by
+    intro j x h
+    rw [off]
+    exact at_append_some _ h
+  have last : at? (commitRow c).edges.offsets (head+1) = some c.edges.targets.length := by
+    rw [off,← done.count]
+    exact at_append_new _ _
+  have grow : Preserves b (commitRow c) :=
+    ⟨pre.state,pre.target,pre.action,pre.slot⟩
+  refine ⟨by simp [off,done.count],last,
+    fun i hi => row_preserve (done.exactRows i hi) grow keep,?_⟩
+  exact ⟨s,b.edges.targets.length,c.edges.targets.length,grow.state _ _ hs,
+    keep _ _ done.last,last,Segment.mono seg
+      (show Preserves c (commitRow c) from ⟨fun _ _ h => h,fun _ _ h => h,
+        fun _ _ h => h,fun _ _ h => h⟩)⟩
+
+theorem bfs_rows [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {head boundary level : Nat} {b : AdmissionBuffer S A}
+    (run : BfsPrefix m lim head boundary level b) : RowsDone m b head := by
+  induction run with
+  | start _ _ => exact ⟨rfl,rfl,fun _ h => by omega⟩
+  | @row head boundary level b s c prev hs hr ih =>
+    obtain ⟨count,last,earlier,new⟩ := rows_append ih (bfs_linked prev).1 hs hr
+    refine ⟨count,last,?_⟩
+    intro i hi
+    by_cases h : i < head
+    · exact earlier i h
+    · have eq : i = head := by omega
+      subst i
+      exact new
+
+theorem complete_rows [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {b : AdmissionBuffer S A} (r : Returned m lim true b) :
+    RowsDone m b b.states.length := by
+  cases r with
+  | @done head boundary level b run done =>
+    have hd := (bfs_prefix_facts run).bound
+    have eq : b.states.length = head := by omega
+    have pad : padded head b = b := by simp [padded,eq,padRows]
+    rw [pad,eq]
+    exact bfs_rows run
+
+#print axioms row_preserve
+#print axioms rows_append
+#print axioms bfs_rows
+#print axioms complete_rows
 end SanguineGraphRefine
