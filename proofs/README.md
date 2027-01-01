@@ -21,3 +21,36 @@ Executable regression cases in [the Blood suite](../core/ltl_tests.blood) and [t
 ## Bounded control
 
 Run `lean -DwarningAsError=true proofs/Bounded.lean` separately. Given full successor coverage below the horizon, a rank bound and checked labels, `closedSafe` establishes safety for every input sequence through the bound. A concrete sequence reaching a bad state refutes that claim by `replayRefutes`. The Boolean counterexample in `restrictedProbe` shows why checking just a subset of inputs cannot certify safety. This argument assumes a total step function with no fairness constraints. It concerns the mathematical coverage certificate, leaving construction of such a certificate by a program unverified.
+
+
+## Core temporal verification (research branch)
+
+The four new modules use Lean 4.36.0's Std only. Stateright-TL reference sources
+are pinned to [temporal revision 5b822db](https://github.com/ANRGUSC/stateright-tl/tree/5b822db061c6e71be3a18e3ead3182fae04a688b/verification).
+The [fast-lean-prove](https://github.com/ANRGUSC/fast-lean-prove) workflow was used
+to locate the closest prior theorems, divide independent proof obligations,
+and audit dependencies. The CTL port retains its upstream license.
+
+| Blood module | Lean model | Principal objectives | SRTL context |
+|---|---|---|---|
+| core/graph.blood | Graph.lean | Exact reachability and shortest parent distance from a BFS certificate; invariant and partial guard | Numbering, Replay |
+| core/ctl.blood | CTL.lean | Finite CTL fixed points and path semantics, FIFO reverse-edge worklist, parallel-edge multiplicity, Terminal/TLC completion, nested evaluator and root aggregation | BranchCTL, BranchWorklist |
+| core/fair.blood | Fair.lean | CSR replay, nonempty closed witness, acceptance recurrence, weak fairness encoding and safe Streett pruning | Replay, Accept, Components, certification/Streett |
+| core/ltl.blood | Temporal.lean | Local temporal recurrence and generalized Buchi justice; until, release, weak until, eventually, globally | Tableau, SharedStar |
+| core/star.blood | Temporal.lean | Quantifier polarity, reverse basins and fresh-cycle reasoning | BranchStar, SharedStar |
+
+Run `for f in proofs/*.lean; do lean -DwarningAsError=true "$f" || exit; done`.
+The hosted Lean core workflow checks every file and reports public theorem dependencies.
+These are research proof candidates until the workflow succeeds at the exact revision.
+
+### Verification boundary
+
+These modules are mathematical models and, for CTL, a Lean executable
+analogue of the FIFO algorithm. They do not establish a source-to-Lean
+refinement of the Blood implementation. Graph interning/CSR assembly must
+establish the Graph certificate; LTL product construction and completeness
+require linkage to the tableau lemmas; fairness SCC search needs termination
+and acceptance coverage; CTL* composition and DAG validation require source
+refinement. Resource limits, machine integer overflow, foreign interfaces and
+the Blood compiler are outside this layer. Do not claim compiled-code
+verification on the basis of these modules alone.

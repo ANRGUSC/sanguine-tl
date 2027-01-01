@@ -25,8 +25,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          status=0
           for f in proofs/*.lean; do
             echo "Checking $f"
-            elan run leanprover/lean4:v4.36.0 lean -DwarningAsError=true "$f" | tee -a "$RUNNER_TEMP/lean-core.log"
+            elan run leanprover/lean4:v4.36.0 lean -DwarningAsError=true "$f" | tee -a "$RUNNER_TEMP/lean-core.log" || status=1
           done
+          test "$status" = 0
           ! grep -E 'sorryAx|^axiom ' "$RUNNER_TEMP/lean-core.log"
