@@ -1703,6 +1703,82 @@ theorem product_queue_total (base : LabeledBase) (nodes : List RawNode)
   obtain ⟨cl, incl, unique⟩ := explore_success _ _ _ _ _ _ (by intro i hi; omega) h
   exact ⟨result, h, cl, incl, unique nd⟩
 
+/-! CSR materialization. Product.lean Stands/Covered and
+explore_loop_spec relate one row of the Rust product to a slice of output
+edges. Blood appends target, via and hit to aligned arrays. We store each
+triple together, then project. A row can be empty or have repeated edges. -/
+
+def rowOffset {α : Type} (rows : List (List α)) (i : Nat) :=
+  ((rows.take i).flatten).length
+
+theorem offset_step {α : Type} (rows : List (List α)) (i : Nat) (row : List α)
+    (get : rows[i]? = some row) :
+    rowOffset rows (i+1) = rowOffset rows i + row.length := by
+  simp [rowOffset, List.take_succ, get]
+
+theorem offset_end {α : Type} (rows : List (List α)) :
+    rowOffset rows rows.length = rows.flatten.length := by
+  simp [rowOffset]
+
+theorem csr_exact {α : Type} (rows : List (List α)) (i : Nat) (row : List α)
+    (get : rows[i]? = some row) (j : Nat) (lt : j < row.length) :
+    rows.flatten[rowOffset rows i + j]? = row[j]? := by
+  induction rows generalizing i with
+  | nil => simp at get
+  | cons r rs ih =>
+    cases i with
+    | zero =>
+      have eq : r = row := Option.some.inj get
+      subst r
+      simp only [rowOffset, List.take_zero, List.flatten_nil, List.length_nil, Nat.zero_add,
+        List.flatten_cons, List.getElem?_append_left lt]
+    | succ i =>
+      have off : rowOffset (r :: rs) (i+1) = r.length + rowOffset rs i := by
+        simp [rowOffset]
+      rw [off, List.flatten_cons, List.getElem?_append_right (by omega)]
+      have arith : r.length + rowOffset rs i + j - r.length = rowOffset rs i + j := by omega
+      rw [arith]
+      exact ih i get
+
+structure StoredEdge where
+  target : Nat
+  via : Nat
+  justice : Nat
+  deriving DecidableEq
+
+def encodeEdge (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (v : Vertex) (t : Nat × Nat) : StoredEdge :=
+  ⟨q.idxOf (successor base t), t.1,
+    justiceWord nodes (evalValues (base.atom v.state) (base.step t.1) nodes t.2)⟩
+
+def rowsOf (base : LabeledBase) (nodes : List RawNode) (q : List Vertex) :=
+  q.map (fun v => (productRow base nodes v).map (encodeEdge base nodes q v))
+
+theorem rowsOf_exact (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (i : Nat) (v : Vertex) (get : q[i]? = some v) :
+    (rowsOf base nodes q)[i]? =
+      some ((productRow base nodes v).map (encodeEdge base nodes q v)) := by
+  rw [rowsOf, List.getElem?_map, get]
+  rfl
+
+theorem csr_slot_exact (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (i : Nat) (v : Vertex) (get : q[i]? = some v)
+    (j : Nat) (t : Nat × Nat) (trial : (productRow base nodes v)[j]? = some t) :
+    (rowsOf base nodes q).flatten[rowOffset (rowsOf base nodes q) i + j]? =
+      some (encodeEdge base nodes q v t) := by
+  have lt := (List.getElem?_eq_some_iff.mp trial).choose
+  rw [csr_exact _ _ _ (rowsOf_exact _ _ _ _ _ get) j (by simpa using lt),
+    List.getElem?_map, trial]
+  rfl
+
+theorem stored_target_exact (base : LabeledBase) (nodes : List RawNode) (q : List Vertex)
+    (closed : Closed base nodes q) (v : Vertex) (mem : v ∈ q)
+    (t : Nat × Nat) (trial : t ∈ productRow base nodes v) :
+    q[(encodeEdge base nodes q v t).target]? = some (successor base t) := by
+  have ht := closed v mem t trial
+  exact List.getElem?_eq_some_iff.mpr
+    ⟨List.idxOf_lt_length_of_mem ht, List.getElem_idxOf (List.idxOf_lt_length_of_mem ht)⟩
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -1803,5 +1879,11 @@ theorem product_queue_total (base : LabeledBase) (nodes : List RawNode)
 #print axioms domain_closed
 #print axioms explore_total
 #print axioms product_queue_total
+#print axioms offset_step
+#print axioms offset_end
+#print axioms csr_exact
+#print axioms rowsOf_exact
+#print axioms csr_slot_exact
+#print axioms stored_target_exact
 
 end SanguineLTL
