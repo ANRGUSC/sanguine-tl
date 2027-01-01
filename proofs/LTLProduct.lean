@@ -753,7 +753,8 @@ theorem combinations_of_success (nodes : List RawNode) (h : combinations nodes �
   have ok := (layout_success_exact nodes).mp h
   unfold trackedIds at ok
   unfold combinations trackedIds
-  simp only [boundedIds_spec _ _ (by simp), ite_eq_left ok]
+  rw [boundedIds_spec (requested nodes) [] (by simp)]
+  simp [ok]
 
 theorem no_overflow_layout (nodes : List RawNode) (h : combinations nodes ≠ 0) :
     combinations nodes < 2 ^ 64 := by
@@ -847,9 +848,9 @@ theorem accumulate_bit (ids js : List Nat) (truth : Nat → Bool)
     rw [accumulate, ih]
     by_cases same : j = i
     · subst j
-      cases h : truth i <;> simp [h, mask_bit_at ids i i hi]
+      cases h : truth i <;> simp [mask_bit_at ids i i hi]
     · have other : i ≠ j := Ne.symm same
-      cases h : truth j <;> simp [h, other, mask_bit_at ids i j hi, same]
+      cases h : truth j <;> simp [other, mask_bit_at ids i j hi, same]
 
 def pack (ids : List Nat) (truth : Nat → Bool) := accumulate ids truth ids 0
 
@@ -892,7 +893,7 @@ literal loop range, including width zero. -/
 theorem guess_enumeration (nodes : List RawNode) (truth : Nat → Bool)
     (ok : combinations nodes ≠ 0) :
     ∃ x ∈ List.range (combinations nodes),
-      (∀ i, Tracked nodes i → (bitMask (trackedIds nodes) i &&& x) ≠ 0 ↔ truth i = true) ∧
+      (∀ i, Tracked nodes i → ((bitMask (trackedIds nodes) i &&& x) ≠ 0 ↔ truth i = true)) ∧
       ∀ y ∈ List.range (combinations nodes),
         (∀ i, Tracked nodes i → y.testBit ((trackedIds nodes).idxOf i) = truth i) → y = x := by
   rw [combinations_of_success nodes ok]
@@ -930,7 +931,8 @@ theorem justiceIds_spec (nodes : List RawNode) (na ne : Nat)
   have hi := (List.getElem?_eq_some_iff.mp idx).choose
   have ok : NodeSpec na ne i node := by
     simpa using nodeAt_spec na ne 0 i nodes node well idx
-  simp [justiceIds, hi, idx, justice_test na ne i node ok]
+  rw [justiceIds, List.mem_filter, List.mem_range]
+  simp only [idx, decide_eq_true_eq, justice_test na ne i node ok, hi, true_and]
 
 def hitAt (vals : Valuation) (i : Nat) (node : RawNode) (t : Nat) : Prop :=
   match node with
@@ -944,7 +946,7 @@ def hitAt (vals : Valuation) (i : Nat) (node : RawNode) (t : Nat) : Prop :=
 theorem hitAt_justice (vals : Valuation) (i : Nat) (node : RawNode) :
     JusticeAt vals node (vals i) ↔
       (recursiveNode node = true → InfOften (hitAt vals i node)) := by
-  cases node <;> simp [recursiveNode, JusticeAt, hitAt, MuJustice, NuJustice]
+  cases node <;> simp [recursiveNode, JusticeAt, MuJustice, NuJustice] <;> rfl
 
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
