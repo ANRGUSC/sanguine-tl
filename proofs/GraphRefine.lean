@@ -2307,4 +2307,111 @@ theorem changed_replay_sound [DecidableEq S] [DecidableEq A] (m : Callbacks S A)
 #print axioms replayOne_sound
 #print axioms replayTail_sound
 #print axioms changed_replay_sound
+
+/-- Discovery-order scan of graph.blood:108–129. The first failing
+state ID must minimize transition count across all reachable violations.
+The stored order matters when several states fail at the same depth. -/
+def OrderedRanks (es : List ParentEntry) : Prop :=
+  ∀ i j e f, i ≤ j → at? es i = some e → at? es j = some f → e.rank ≤ f.rank
+
+def AllBelow (es : List ParentEntry) (bound : Nat) : Prop :=
+  ∀ i e, at? es i = some e → e.rank ≤ bound
+
+theorem ranked_append (es : List ParentEntry) (x : ParentEntry)
+    (order : OrderedRanks es) (bound : AllBelow es x.rank) :
+    OrderedRanks (es ++ [x]) ∧ AllBelow (es ++ [x]) x.rank := by
+  have new : ∀ i e, at? (es ++ [x]) i = some e → es.length ≤ i → e = x := by
+    intro i e h hi
+    have hb := at_some_lt _ _ _ h
+    simp only [List.length_append,List.length_cons,List.length_nil] at hb
+    have eq : i = es.length := by omega
+    subst i
+    rw [at_append_new] at h
+    exact (Option.some.inj h).symm
+  have all : AllBelow (es ++ [x]) x.rank := by
+    intro i e he
+    by_cases h : i < es.length
+    · rw [at_append_left _ _ _ h] at he
+      exact bound i e he
+    · rw [new i e he (by omega)]
+      exact Nat.le_refl _
+  refine ⟨?_,all⟩
+  intro i j e f le he hf
+  by_cases h : j < es.length
+  · rw [at_append_left _ _ _ h] at hf
+    rw [at_append_left _ _ _ (by omega)] at he
+    exact order i j e f le he hf
+  · rw [new j f hf (by omega)]
+    exact all i e he
+
+theorem scan_ordered [DecidableEq S] (m : Callbacks S A) (lim : Limits)
+    (s : S) (head level : Nat) (acts : List A) :
+    ∀ j (b : AdmissionBuffer S A), OrderedRanks b.entries → AllBelow b.entries (level+1) →
+      OrderedRanks (scanSlots m.step lim s head level j acts b).2.entries := by
+  induction acts with
+  | nil => intro j b order _; exact order
+  | cons a rest ih =>
+    intro j b order bound
+    cases hd : classify lim b.states b.edges.targets.length level (m.step s a) with
+    | skip => simpa [scanSlots,hd] using ih (j+1) b order bound
+    | cutEdge => simpa [scanSlots,hd] using order
+    | cutNew => simpa [scanSlots,hd] using order
+    | old i => simpa [scanSlots,hd] using ih (j+1) (addOld b i a j) order bound
+    | fresh t =>
+      obtain ⟨ord,hi⟩ := ranked_append b.entries
+        ⟨head,b.edges.targets.length,j,level+1⟩ order bound
+      simpa [scanSlots,hd] using ih (j+1) (addFresh b head level t a j) ord hi
+
+theorem bfs_ordered [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {head boundary level : Nat} {b : AdmissionBuffer S A}
+    (run : BfsPrefix m lim head boundary level b) : OrderedRanks b.entries := by
+  induction run with
+  | @start xs _ _ =>
+    change OrderedRanks (rootEntries 0 xs.length)
+    intro i j e f _ he hf
+    have hi := at_some_lt _ _ _ he
+    have hj := at_some_lt _ _ _ hf
+    rw [rootEntries_length] at hi hj
+    rw [rootEntries_lookup _ _ _ hi] at he
+    rw [rootEntries_lookup _ _ _ hj] at hf
+    cases he
+    cases hf
+    exact Nat.le_refl _
+  | @row head boundary level b s c prev hs hr ih =>
+    obtain ⟨q,hlt⟩ := queue_prepare (bfs_prefix_facts prev) (bfs_queue prev)
+      (at_some_lt _ _ _ hs)
+    obtain ⟨e,he,rank,_⟩ := queue_head q hlt hs
+    have bound : AllBelow b.entries (rowLevel head boundary level + 1) := by
+      intro i x hx
+      by_cases hi : i ≤ head
+      · have h := ih i head x e hi hx he
+        omega
+      · rw [q.rank i (by omega) x hx]
+        split <;> omega
+    have order := scan_ordered m lim s head _ (m.actions s) 0 b ih bound
+    rw [hr] at order
+    exact order
+
+theorem complete_ordered [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {b : AdmissionBuffer S A} (r : Returned m lim true b) : OrderedRanks b.entries := by
+  cases r with
+  | done run _ => exact bfs_ordered run
+
+#print axioms ranked_append
+#print axioms scan_ordered
+#print axioms bfs_ordered
+#print axioms complete_ordered
+#print axioms findId_none
+#print axioms findId_at
+#print axioms at_append_left
+#print axioms at_append_new
+#print axioms findId_stable
+#print axioms findId_fresh
+#print axioms intern_prefix
+#print axioms root_duplicate
+#print axioms offsets_nonempty
+#print axioms offsets_final
+#print axioms newBuffer_ok
+#print axioms failed_step_skips
+#print axioms at_some_lt
 end SanguineGraphRefine
