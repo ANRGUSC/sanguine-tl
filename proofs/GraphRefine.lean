@@ -585,4 +585,158 @@ theorem offsets_monotone {xs : List Nat} {last : Nat} (h : OffsetLog xs last) :
 #print axioms emit_at_new
 #print axioms closeRow_ok
 #print axioms padding
+
+/-- Scan exactly the supplied original callback slots. A cut flags the
+current row incomplete and stops at once, retaining its admitted prefix.
+This is still a list-based source analogue, not native execution. -/
+def scanSlots [DecidableEq S] (step : S → A → Option S) (lim : Limits)
+    (source : S) (head level : Nat) : Nat → List A → AdmissionBuffer S A →
+      Bool × AdmissionBuffer S A
+  | _ , [], b => (true, b)
+  | j, a :: rest, b =>
+      match classify lim b.states b.edges.targets.length level (step source a) with
+      | .skip => scanSlots step lim source head level (j+1) rest b
+      | .cutEdge => (false, b)
+      | .cutNew => (false, b)
+      | .old i => scanSlots step lim source head level (j+1) rest (addOld b i a j)
+      | .fresh t => scanSlots step lim source head level (j+1) rest
+          (addFresh b head level t a j)
+
+theorem scanSlots_ok [DecidableEq S] (step : S → A → Option S) (lim : Limits)
+    (source : S) (head level last : Nat) (slots : List A) :
+    ∀ j (b : AdmissionBuffer S A), BufferOK b.edges last →
+      b.states.length = b.entries.length →
+      BufferOK (scanSlots step lim source head level j slots b).2.edges last ∧
+      (scanSlots step lim source head level j slots b).2.states.length =
+      (scanSlots step lim source head level j slots b).2.entries.length := by
+  induction slots with
+  | nil => intro j b h ha; exact ⟨h,ha⟩
+  | cons a rest ih =>
+    intro j b h ha
+    cases hd : classify lim b.states b.edges.targets.length level (step source a) with
+    | skip =>
+      simpa [scanSlots, hd] using ih (j+1) b h ha
+    | cutEdge => simpa [scanSlots, hd] using And.intro h ha
+    | cutNew => simpa [scanSlots, hd] using And.intro h ha
+    | old i =>
+      have he : BufferOK (addOld b i a j).edges last := emit_ok b.edges last i a j h
+      have hal : (addOld b i a j).states.length = (addOld b i a j).entries.length := ha
+      simpa [scanSlots, hd] using ih (j+1) (addOld b i a j) he hal
+    | fresh t =>
+      obtain ⟨he,hal⟩ := fresh_buffer_ok b last head level t a j ha h
+      simpa [scanSlots, hd] using ih (j+1) (addFresh b head level t a j) he hal
+
+/-- Independently of whether a cut occurred, the row end is committed once.
+The subsequent padding loop can therefore use the resulting final edge count. -/
+theorem scanSlots_close_ok [DecidableEq S] (step : S → A → Option S) (lim : Limits)
+    (source : S) (head level last j : Nat) (slots : List A)
+    (b : AdmissionBuffer S A) (h : BufferOK b.edges last)
+    (ha : b.states.length = b.entries.length) :
+    let out := (scanSlots step lim source head level j slots b).2
+    BufferOK (closeRow out.edges) out.edges.targets.length ∧
+      out.states.length = out.entries.length := by
+  obtain ⟨hb,he⟩ := scanSlots_ok step lim source head level last slots j b h ha
+  exact ⟨closeRow_ok _ _ hb,he⟩
+
+#print axioms scanSlots_ok
+#print axioms scanSlots_close_ok
+
+/-- Prefix of old parent entries survives scanning any sequence of slots. -/
+theorem scanSlots_prefix [DecidableEq S] (step : S → A → Option S) (lim : Limits)
+    (source : S) (head level : Nat) (slots : List A) :
+    ∀ j (b : AdmissionBuffer S A),
+      b.entries.length ≤ (scanSlots step lim source head level j slots b).2.entries.length ∧
+      ∀ i, i < b.entries.length →
+        at? (scanSlots step lim source head level j slots b).2.entries i = at? b.entries i := by
+  induction slots with
+  | nil =>
+    intro j b
+    exact ⟨Nat.le_refl _,fun _ _ => rfl⟩
+  | cons a rest ih =>
+    intro j b
+    cases hd : classify lim b.states b.edges.targets.length level (step source a) with
+    | skip => simpa [scanSlots,hd] using ih (j+1) b
+    | cutEdge => simp [scanSlots,hd]
+    | cutNew => simp [scanSlots,hd]
+    | old i => simpa [scanSlots,hd,addOld] using ih (j+1) (addOld b i a j)
+    | fresh t =>
+      let c := addFresh b head level t a j
+      have hc : c.entries.length = b.entries.length + 1 := by simp [c,addFresh]
+      obtain ⟨hb,hget⟩ := ih (j+1) c
+      simp only [scanSlots,hd]
+      change b.entries.length ≤ (scanSlots step lim source head level (j+1) rest c).2.entries.length ∧ _
+      constructor
+      · omega
+      · intro i hi
+        rw [hget i (by omega)]
+        exact at_append_left _ _ i hi
+
+/-- Scanning one row preserves the parent invariant and the source head's
+rank lookup, including already-seen targets or a truncated slot sequence. -/
+theorem scanSlots_parents [DecidableEq S] (step : S → A → Option S) (lim : Limits)
+    (source : S) (head level roots : Nat) (slots : List A) :
+    ∀ j (b : AdmissionBuffer S A) (p : ParentEntry),
+      ParentOK roots b.entries → roots ≤ b.entries.length →
+      at? b.entries head = some p → p.rank = level →
+      ParentOK roots (scanSlots step lim source head level j slots b).2.entries := by
+  induction slots with
+  | nil => intro j b p ok _ _ _; exact ok
+  | cons a rest ih =>
+    intro j b p ok hr hh hl
+    cases hd : classify lim b.states b.edges.targets.length level (step source a) with
+    | skip => simpa [scanSlots,hd] using ih (j+1) b p ok hr hh hl
+    | cutEdge => simpa [scanSlots,hd] using ok
+    | cutNew => simpa [scanSlots,hd] using ok
+    | old i =>
+      simpa [scanSlots,hd,addOld] using ih (j+1) (addOld b i a j) p ok hr hh hl
+    | fresh t =>
+      let c := addFresh b head level t a j
+      have hc := fresh_parents_ok b roots head level t a j p ok hr hh hl
+      have hlen : c.entries.length = b.entries.length+1 := by simp [c,addFresh]
+      have hget : at? c.entries head = some p := by
+        change at? (b.entries ++ [_]) head = some p
+        rw [at_append_left _ _ head (at_some_lt _ _ _ hh)]
+        exact hh
+      have hnext := ih (j+1) c p hc (by omega) hget hl
+      simpa [scanSlots,hd,c] using hnext
+
+#print axioms scanSlots_prefix
+#print axioms scanSlots_parents
+
+/-- While a row is open, offsets do not change. Each original slot
+can append at most one edge, even when a cut stops the scan early. -/
+theorem scanSlots_edge_count [DecidableEq S] (step : S → A → Option S) (lim : Limits)
+    (source : S) (head level : Nat) (slots : List A) :
+    ∀ j (b : AdmissionBuffer S A),
+      let out := (scanSlots step lim source head level j slots b).2.edges
+      out.offsets = b.edges.offsets ∧
+      b.edges.targets.length ≤ out.targets.length ∧
+      out.targets.length ≤ b.edges.targets.length + slots.length := by
+  induction slots with
+  | nil => intro j b; simp [scanSlots]
+  | cons a rest ih =>
+    intro j b
+    cases hd : classify lim b.states b.edges.targets.length level (step source a) with
+    | skip =>
+      obtain ⟨ho,hlo,hhi⟩ := ih (j+1) b
+      simp only [scanSlots,hd,List.length_cons]
+      exact ⟨ho,hlo,by omega⟩
+    | cutEdge => simp [scanSlots,hd]
+    | cutNew => simp [scanSlots,hd]
+    | old i =>
+      let c := addOld b i a j
+      obtain ⟨ho,hlo,hhi⟩ := ih (j+1) c
+      have hlen : c.edges.targets.length = b.edges.targets.length + 1 := by
+        simp [c,addOld,emit]
+      simp only [scanSlots,hd,List.length_cons]
+      exact ⟨ho,by omega,by omega⟩
+    | fresh t =>
+      let c := addFresh b head level t a j
+      obtain ⟨ho,hlo,hhi⟩ := ih (j+1) c
+      have hlen : c.edges.targets.length = b.edges.targets.length + 1 := by
+        simp [c,addFresh,emit]
+      simp only [scanSlots,hd,List.length_cons]
+      exact ⟨ho,by omega,by omega⟩
+
+#print axioms scanSlots_edge_count
 end SanguineGraphRefine
