@@ -59,7 +59,7 @@ theorem row_recurrence (run : Nat → Nat) (m : Nat)
     exact ⟨run i,hn i hi (bound i),hr⟩
   · intro ⟨x,hx,hr⟩ n
     obtain ⟨i,hi,eq⟩ := hx n
-    exact ⟨i,hi,by rw [eq]; exact hr⟩
+    exact ⟨i,hi,by change r (run i) = true; rw [eq]; exact hr⟩
 
 /-- Caller encoding of weak fairness, on arbitrary infinite streams. -/
 theorem weak_row_stream (run : Nat → Nat) (enabled taken : Row) :
@@ -339,11 +339,13 @@ theorem classify_accept (inside : List Nat) (required : List Row)
     classify inside required pairs = .accept ↔
       inside ≠ [] ∧ Accepted inside required pairs := by
   unfold classify Accepted
-  cases hi : inside.isEmpty
-  · have eq : inside = [] := List.isEmpty_iff.mp hi
+  cases hi : inside.isEmpty with
+  | true =>
+    have eq : inside = [] := List.isEmpty_iff.mp hi
     subst inside
     simp
-  · have ne : inside ≠ [] := by
+  | false =>
+    have ne : inside ≠ [] := by
       intro eq
       simp [eq] at hi
     cases hr : required.all (fun row => inside.any row) with
@@ -354,7 +356,9 @@ theorem classify_accept (inside : List Nat) (required : List Row)
           List.all_eq_true.mpr (fun row hm => (hit_iff inside row).mpr (h row hm))
         rw [hr] at all
         cases all
-      simp [hi,hr,no]
+      constructor
+      · intro hh; simp [hr] at hh
+      · intro hh; exact False.elim (no hh.2.1)
     | true =>
       have yes : ∀ row ∈ required, Hit inside row :=
         fun row hm => (hit_iff inside row).mp (List.all_eq_true.mp hr row hm)
@@ -383,14 +387,16 @@ theorem classify_accept (inside : List Nat) (required : List Row)
       cases hb : pairs.any (badPair inside) with
       | false =>
         have ok := pairsCorrect.mp hb
-        simp [hi,hr,hb,ne,yes,ok]
+        exact ⟨fun _ => ⟨ne,yes,ok⟩,fun _ => by simp [hr,hb]⟩
       | true =>
         have no : ¬ ∀ pair ∈ pairs, Hit inside pair.1 → Hit inside pair.2 := by
           intro h
           have contra := pairsCorrect.mpr h
           rw [hb] at contra
           cases contra
-        simp [hi,hr,hb,no,ne,yes]
+        constructor
+        · intro hh; simp [hr,hb] at hh
+        · intro hh; exact False.elim (no hh.2.2)
 
 /-- A component containing the recurrent support of a fair run cannot be
 skipped for an empty inside list or failing required row. It may be cut
@@ -627,23 +633,134 @@ theorem replayRaw_correct (r : Raw) (w : Witness) :
   · have hw := (raw_shape_correct r).mp h
     simp [hw,replay_correct]
 
-#print axioms raw_shape_correct
-#print axioms raw_decode_shape
-#print axioms replayRaw_correct
+/- Pinned Stateright-TL 5b822db061c6e71be3a18e3ead3182fae04a688b.
+   verification/lean/Proofs/Components.lean Gr.Reach.trans and done_reach
+   motivate closure below, instantiated with retained CSR edge IDs.
+   Replay.lean Walk.append and follow_loop_spec use vector words, while
+   the witness here follows the raw CSR indices of core/fair.blood.
+   Accept.lean judge_spec and Persistent.safe track recurrent support.
+   certification/Streett.lean eliminate and Acceptance.lean noAccept use
+   rankings. Here prunePairs_preserves and stable_negative instead reason
+   about the exact frozen internal edges and sequential mask deletions. -/
+
+theorem keep_trans {g : CSR} {keep : Row} {u v w : Nat}
+    (a : KeepReach g keep u v) (b : KeepReach g keep v w) :
+    KeepReach g keep u w := by
+  obtain ⟨xs,hx,kx⟩ := a
+  obtain ⟨ys,hy,ky⟩ := b
+  refine ⟨xs ++ ys,walk_append g xs ys u v w hx hy,?_⟩
+  intro e he
+  exact (List.mem_append.mp he).elim (kx e) (ky e)
+
+theorem root_step {g : CSR} {u e : Nat} (hu : RootReach g u)
+    (he : Legal g u e) : RootReach g (g.targets e) := by
+  obtain ⟨r,hr,xs,hx⟩ := hu
+  exact ⟨r,hr,xs ++ [e],walk_append g xs [e] r u _ hx ⟨he,rfl⟩⟩
+
+theorem keep_step {g : CSR} {keep : Row} {u e : Nat} (he : Legal g u e)
+    (hk : keep e = true) : KeepReach g keep u (g.targets e) :=
+  ⟨[e],⟨he,rfl⟩,by simpa using hk⟩
+
+/-- Every retained path between equally labelled vertices stays internal.
+A return path from the destination closes every intermediate prefix. -/
+theorem path_inside {g : CSR} {keep : Row} (p : FrozenPartition g keep)
+    {u v c : Nat} (hu : RootReach g u) (hv : RootReach g v)
+    (lu : p.label u = c) (lv : p.label v = c) (xs : List Nat)
+    (walk : Walk g u xs v) (kept : ∀ e ∈ xs, keep e = true) :
+    ∀ e ∈ xs, Internal g keep p.label c e := by
+  induction xs generalizing u with
+  | nil => simp
+  | cons e es ih =>
+    change Legal g u e ∧ Walk g (g.targets e) es v at walk
+    have ht := root_step hu walk.1
+    have hk := kept e (by simp)
+    have tail : ∀ f ∈ es, keep f = true :=
+      fun f hf => kept f (List.mem_cons.mpr (.inr hf))
+    have back := ((p.exact u v hu hv).mp (lu.trans lv.symm)).2
+    have eq := (p.exact u (g.targets e) hu ht).mpr
+      ⟨keep_step walk.1 hk,keep_trans ⟨es,walk.2,tail⟩ back⟩
+    have lt := eq.symm.trans lu
+    intro f hf
+    rcases List.mem_cons.mp hf with h | h
+    · subst f
+      exact ⟨u,hu,walk.1,hk,lu,lt⟩
+    · exact ih ht lt walk.2 tail f h
+
+/-- The reverse-index source contract needs only reachable rows. -/
+def SourceIndex (g : CSR) (src : Nat → Nat) : Prop :=
+  ∀ u e, RootReach g u → Legal g u e → src e = u
+
+def frozenComponent {g : CSR} {keep : Row} (p : FrozenPartition g keep)
+    (c : Nat) (inside : List Nat) (src : Nat → Nat) (index : SourceIndex g src)
+    (captured : ∀ e, e ∈ inside ↔ Internal g keep p.label c e) : Component g where
+  member u := RootReach g u ∧ p.label u = c
+  inside := inside
+  src := src
+  edgeSound := by
+    intro e he
+    obtain ⟨u,hu,leg,_,lu,lt⟩ := (captured e).mp he
+    rw [index u e hu leg]
+    exact ⟨⟨hu,lu⟩,⟨root_step hu leg,lt⟩,leg⟩
+  link := by
+    intro u v hu hv
+    have same := (p.exact u v hu.1 hv.1).mp (hu.2.trans hv.2.symm)
+    obtain ⟨xs,hx,hk⟩ := same.1
+    refine ⟨xs,hx,?_⟩
+    exact fun e he => (captured e).mpr (path_inside p hu.1 hv.1 hu.2 hv.2 xs hx hk e he)
+
+/-- A positively classified component has a replayable witness. Visiting
+all internal edges suffices for existence, independently of the smaller
+subset the implementation chooses. -/
+theorem accepted_component_witness {g : CSR} {keep : Row} (p : FrozenPartition g keep)
+    (c : Nat) (inside : List Nat) (src : Nat → Nat) (index : SourceIndex g src)
+    (captured : ∀ e, e ∈ inside ↔ Internal g keep p.label c e)
+    (required : List Row) (pairs : List (Row × Row))
+    (h : classify inside required pairs = .accept) :
+    ∃ w : Witness, replay g w required pairs = true := by
+  have ok := (classify_accept inside required pairs).mp h
+  have edge : ∃ e, e ∈ inside := by
+    cases inside with
+    | nil => exact False.elim (ok.1 rfl)
+    | cons e es => exact ⟨e,by simp⟩
+  obtain ⟨e,he⟩ := edge
+  obtain ⟨u,hu,_,_,lu,_⟩ := (captured e).mp he
+  obtain ⟨r,hr,xs,hx⟩ := hu
+  exact component_witness g (frozenComponent p c inside src index captured)
+    inside r u xs required pairs hr hx ⟨⟨r,hr,xs,hx⟩,lu⟩ ok.1
+    (fun _ he' => he') ok.2.1 ok.2.2
+
+#print axioms nonrec_cutoff
+#print axioms finite_cutoff
+#print axioms row_recurrence
+#print axioms weak_row_stream
+#print axioms segment_walk
+#print axioms segment_kept
+#print axioms run_reachable
+#print axioms run_kept_reaches
+#print axioms recurring_scc
+#print axioms offset_mono
+#print axioms unique_src
+#print axioms support_component
+#print axioms internal_disjoint
+#print axioms prune_subset
+#print axioms prune_preserves
+#print axioms count_mono
+#print axioms count_strict
+#print axioms prune_strict
 #print axioms classify_accept
 #print axioms support_not_skipped
 #print axioms prunePairs_subset
 #print axioms prunePairs_preserves
 #print axioms prunePairs_strict
 #print axioms stable_negative
-#print axioms finite_cutoff
-#print axioms row_recurrence
-#print axioms weak_row_stream
-#print axioms segment_walk
-#print axioms recurring_scc
-#print axioms unique_src
-#print axioms support_component
-#print axioms internal_disjoint
-#print axioms prune_preserves
-#print axioms prune_strict
+#print axioms boundedAll_correct
+#print axioms raw_shape_correct
+#print axioms getD_mem
+#print axioms raw_decode_shape
+#print axioms replayRaw_correct
+#print axioms keep_trans
+#print axioms root_step
+#print axioms keep_step
+#print axioms path_inside
+#print axioms accepted_component_witness
 end SanguineFairSearch
