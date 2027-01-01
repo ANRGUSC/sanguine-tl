@@ -1,11 +1,8 @@
 name: Lean core proofs
 on:
   push:
-    branches: [research/lean-core]
+    branches: [research/lean-core, campaign/lean-verification]
   pull_request:
-    paths:
-      - 'proofs/**'
-      - '.github/workflows/lean-core.yml'
 permissions:
   contents: read
 jobs:
@@ -16,19 +13,18 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Record checked revision
+        run: git rev-parse HEAD
       - name: Install pinned Lean
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y elan
           elan toolchain install leanprover/lean4:v4.36.0
-      - name: Kernel-check all modules and audit axioms
+      - name: Exercise dependency checker with pinned compiler
+        run: python3 scripts/check_lean.py --self-test
+      - name: Kernel-check all modules and inspect printed axioms
         shell: bash
         run: |
           set -euo pipefail
-          status=0
-          for f in proofs/*.lean; do
-            echo "Checking $f"
-            elan run leanprover/lean4:v4.36.0 lean -DwarningAsError=true "$f" | tee -a "$RUNNER_TEMP/lean-core.log" || status=1
-          done
-          test "$status" = 0
+          python3 scripts/check_lean.py --proof-root proofs --log "$RUNNER_TEMP/lean-core.log"
           ! grep -E 'sorryAx|^axiom ' "$RUNNER_TEMP/lean-core.log"
