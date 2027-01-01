@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Install and verify Blood 0.0.28
@@ -38,14 +38,14 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts
           python3 scripts/benchmark.py --repeat 3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tree-measurements
           path: measurements.json
           if-no-files-found: error
       - name: Compile native adapter
         run: blood build --release --frozen wire.main -o "$RUNNER_TEMP/sg-worker"
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ANRGUSC/stateright-frontends
           ref: 75fdab14f9895d386c04e277931cab4b44606fdd
@@ -65,10 +65,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ANRGUSC/stateright-tl
           ref: 4795efe1ca94afbdf5d173bcadcd386b3ed30c96
@@ -85,7 +85,7 @@ jobs:
       - run: |
           blood pkg fetch
           SRTL_ROOT="$PWD/upstream-srtl" python3 pilot/field.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: consensus
           path: pilot-field.json
@@ -95,10 +95,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ANRGUSC/stateright-tl
           ref: 4795efe1ca94afbdf5d173bcadcd386b3ed30c96
@@ -137,7 +137,7 @@ jobs:
           python3 pilot/generate.py --check
           python3 -m unittest discover -s pilot -v
           python3 pilot/measure.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: compact
