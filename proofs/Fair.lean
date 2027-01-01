@@ -87,6 +87,17 @@ theorem walk_append (g : CSR) (xs ys : List Nat) (s m t : Nat)
   | cons e es ih =>
     exact ⟨h₁.1, ih (g.targets e) h₁.2⟩
 
+/-- Arbitrarily many repetitions preserve the legal edge sequence. -/
+def repeatCycle (cycle : List Nat) : Nat → List Nat
+  | 0 => []
+  | n+1 => cycle ++ repeatCycle cycle n
+
+theorem walk_repeat (g : CSR) (cycle : List Nat) (s n : Nat)
+    (closed : Walk g s cycle s) : Walk g s (repeatCycle cycle n) s := by
+  induction n with
+  | zero => rfl
+  | succ n ih => exact walk_append g cycle (repeatCycle cycle n) s s s closed ih
+
 def Hit (xs : List Nat) (r : Row) : Prop :=
   ∃ e, e ∈ xs ∧ r e = true
 
@@ -169,7 +180,7 @@ theorem replay_correct (g : CSR) (w : Witness) (required : List Row) (pairs : Li
     replay g w required pairs = true ↔ ReplaySpec g w required pairs := by
   unfold replay ReplaySpec
   by_cases h : Header g w
-  · rw [if_pos h]
+  · rw [ite_eq_left h]
     cases hp : follow g w.root w.stem with
     | none =>
       constructor
@@ -293,6 +304,14 @@ theorem replay_sound (g : CSR) (w : Witness) (required : List Row) (pairs : List
   exact ⟨h.2.2.1,h.2.2.2,⟨s,hp,hc⟩,
     (cycle_fair_iff w.stem w.cycle required pairs h.2.2.2).mp ha⟩
 
+/-- Every finite unrolling of the accepted lasso is a legal walk from a root. -/
+theorem replay_unroll (g : CSR) (w : Witness) (required : List Row)
+    (pairs : List (Row × Row)) (ok : replay g w required pairs = true) :
+    ∃ s, ∀ n, Walk g w.root (w.stem ++ repeatCycle w.cycle n) s := by
+  obtain ⟨_,s,hp,hc,_⟩ := (replay_correct g w required pairs).mp ok
+  exact ⟨s,fun n => walk_append g w.stem (repeatCycle w.cycle n) w.root s s hp
+    (walk_repeat g w.cycle s n hc)⟩
+
 /-- Weak fairness encodes one required row (taken OR disabled) per class.
 A disabled hit recurs precisely when the class is not continuously enabled
 from some time onward; for a lasso the disjunction reduces to a cycle hit. -/
@@ -333,7 +352,8 @@ theorem weak_row_correct (stem cycle : List Nat) (enabled taken : Row) (hne : cy
     have h := (continuous_iff stem cycle enabled).mp continuous
     have hr' : taken e = true ∨ (!(enabled e)) = true := by
       change (taken e || !(enabled e)) = true at hr
-      exact Bool.or_eq_true.mp hr
+      rw [Bool.or_eq_true] at hr
+      exact hr
     rcases hr' with ht | hd
     · exact (recurs_iff_hit stem cycle taken hne).mpr ⟨e,he,ht⟩
     · exact False.elim (h ((recurs_iff_hit stem cycle _ hne).mpr ⟨e,he,hd⟩))
@@ -417,7 +437,7 @@ theorem assemble (g : CSR) (c : Component g) (chosen : List Nat) (u v : Nat)
       fun x hx => hchosen x (List.mem_cons.mpr (Or.inr hx))
     obtain ⟨b,hb,hvisit,hib⟩ := ih (g.targets e) ht hrest
     have hstep : Walk g (c.src e) (e :: b) v := ⟨legal,hb⟩
-    refine ⟨a ++ e :: b, walk_append g a (e :: b) u (c.src e) v ha hstep, ?_, ?_⟩
+    refine ⟨a ++ (e :: b), walk_append g a (e :: b) u (c.src e) v ha hstep, ?_, ?_⟩
     · intro x hx
       apply List.mem_append.mpr
       apply Or.inr
@@ -472,6 +492,8 @@ theorem component_witness (g : CSR) (c : Component g) (chosen : List Nat)
 #print axioms SanguineFair.component_witness
 #print axioms SanguineFair.follow_correct
 #print axioms SanguineFair.walk_append
+#print axioms SanguineFair.walk_repeat
+#print axioms SanguineFair.replay_unroll
 #print axioms SanguineFair.acceptance_correct
 #print axioms SanguineFair.replay_correct
 #print axioms SanguineFair.recurs_iff_hit

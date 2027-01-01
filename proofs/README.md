@@ -25,7 +25,7 @@ Run `lean -DwarningAsError=true proofs/Bounded.lean` separately. Given full succ
 
 ## Core temporal verification (research branch)
 
-The four new modules use Lean 4.36.0's Std only. Stateright-TL reference sources
+The five new modules use Lean 4.36.0's Std only. Stateright-TL reference sources
 are pinned to [temporal revision 5b822db](https://github.com/ANRGUSC/stateright-tl/tree/5b822db061c6e71be3a18e3ead3182fae04a688b/verification).
 The [fast-lean-prove](https://github.com/ANRGUSC/fast-lean-prove) workflow was used
 to locate the closest prior theorems, divide independent proof obligations,
@@ -35,9 +35,9 @@ and audit dependencies. The CTL port retains its upstream license.
 |---|---|---|---|
 | core/graph.blood | Graph.lean | Exact reachability and shortest parent distance from a BFS certificate; invariant and partial guard | Numbering, Replay |
 | core/ctl.blood | CTL.lean | Finite CTL fixed points and path semantics, FIFO reverse-edge worklist, parallel-edge multiplicity, Terminal/TLC completion, nested evaluator and root aggregation | BranchCTL, BranchWorklist |
-| core/fair.blood | Fair.lean | CSR replay, nonempty closed witness, acceptance recurrence, weak fairness encoding and safe Streett pruning | Replay, Accept, Components, certification/Streett |
+| core/fair.blood | Fair.lean | CSR replay, nonempty closed witness, acceptance recurrence, weak fairness encoding, safe Streett pruning and conditional component witness construction | Replay, Accept, Components, certification/Streett |
 | core/ltl.blood | Temporal.lean | Local temporal recurrence and generalized Buchi justice; until, release, weak until, eventually, globally | Tableau, SharedStar |
-| core/star.blood | Temporal.lean | Quantifier polarity, reverse basins and fresh-cycle reasoning | BranchStar, SharedStar |
+| core/star.blood | Temporal.lean, StarCompose.lean | Quantifier polarity, reverse basins, fresh-cycle reasoning, bottom-up substitution under exact oracle rows | BranchStar, SharedStar |
 
 Run `for f in proofs/*.lean; do lean -DwarningAsError=true "$f" || exit; done`.
 The hosted Lean core workflow checks every file and reports public theorem dependencies.

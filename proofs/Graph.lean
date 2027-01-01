@@ -64,7 +64,7 @@ theorem distanceReach (m : Model S A) {s : S} {n : Nat}
 theorem shortestLowerBound (m : Model S A) (g : Closed m)
     {s : S} {n : Nat} (d : Distance m s n) : g.rank s ≤ n := by
   induction d with
-  | root h => rw [g.rootRank _ h]
+  | root h => rw [g.rootRank _ h]; exact Nat.le_refl 0
   | @next p a t n d edge ih =>
     have mem := complete m g (distanceReach m d)
     have hr := g.edgeRank p a t mem edge
@@ -104,20 +104,29 @@ theorem invariantCorrect (m : Model S A) (g : Closed m) (good : S → Bool) :
       ∀ s, Reach m s → good s = true := by
   change (if g.states.all good = true then Verdict.verified else Verdict.violated) = Verdict.verified ↔ _
   by_cases h : g.states.all good = true
-  · simp [h]
-    exact fun s r => (allCorrect g.states good).mp h s (complete m g r)
-  · simp [h]
-    intro safe
-    exact h ((allCorrect g.states good).mpr
-      (fun s hs => safe s ((exactReachability m g s).mp hs)))
+  · rw [ite_eq_left h]
+    constructor
+    · intro _ s r
+      exact (allCorrect g.states good).mp h s (complete m g r)
+    · intro _
+      rfl
+  · rw [ite_eq_right h]
+    constructor
+    · intro impossible
+      cases impossible
+    · intro safe
+      exact False.elim (h ((allCorrect g.states good).mpr
+        (fun s hs => safe s ((exactReachability m g s).mp hs))))
 
 theorem targetCorrect (m : Model S A) (g : Closed m) [DecidableEq S] (target : S) :
     g.states.any (fun s => decide (s = target)) = true ↔ Reach m target := by
-  have aux (xs : List S) : xs.any (fun s => decide (s = target)) = true ↔ target ∈ xs := by
-    induction xs with
-    | nil => simp
-    | cons s ss ih => simp [List.any, ih, eq_comm]
-  exact (aux g.states).trans (exactReachability m g target)
+  rw [← exactReachability m g target]
+  simp only [List.any_eq_true, decide_eq_true_eq]
+  constructor
+  · rintro ⟨s, hs, rfl⟩
+    exact hs
+  · intro h
+    exact ⟨target, h, rfl⟩
 
 #print axioms exactReachability
 #print axioms shortest

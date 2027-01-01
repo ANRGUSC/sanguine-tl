@@ -1010,7 +1010,7 @@ theorem completeGraph_total (g : Graph n) (tlc : Bool) : Total (completeGraph g 
   · rename_i skip
     cases h : g s with
     | nil => simp [h] at skip
-    | cons t rest => exact ⟨t, by simp [h]⟩
+    | cons t rest => exact ⟨t, by simp⟩
 
 /-- Reverse-column scatter of ctl_next: all labels start at universal;
 a successor whose goal differs from that default flips the predecessor's
@@ -1055,8 +1055,10 @@ theorem reverseNext_spec (g rev : Graph n) (inv : Worklist.Inverse g rev)
       | true => rfl
       | false =>
         have anyEq : (List.finRange n).any (fun t => !p t && (rev t).contains s) = true :=
-          List.any_eq_true.mpr ⟨t, List.mem_finRange t, by simp [mark, (revMem t).mpr ht]⟩
-        simp [anyEq] at h
+          List.any_eq_true.mpr ⟨t, List.mem_finRange t,
+            (Bool.and_eq_true _ _).mpr ⟨congrArg Bool.not mark, (revMem t).mpr ht⟩⟩
+        rw [anyEq] at h
+        exact h
     · intro h
       cases anyEq : (List.finRange n).any (fun t => !p t && (rev t).contains s) with
       | false => rfl
