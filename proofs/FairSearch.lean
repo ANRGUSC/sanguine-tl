@@ -2,10 +2,11 @@ import Fair
 
 /-!
 An incremental proof of the fair-cycle search, building on the checked CSR
-and witness contracts in Fair.lean. This file proves the infinite-run
-support and pruning kernel and connects it to a *conditional* frozen SCC
-partition. It does not yet prove that the source's iterative Kosaraju
-traversal or raw-array decoder produces those contracts.
+and witness contracts in Fair.lean. The proof separates raw input guards,
+infinite-run semantics, lasso replay, Kosaraju event traces, and Streett
+rounds. The remaining implementation obligations include deriving traces
+from the actual mutable cursor/transpose buffers and mapping the emitted
+parent and link arrays to the selected witness.
 -/
 namespace SanguineFairSearch
 open SanguineFair
@@ -824,6 +825,748 @@ theorem accepting_run_replays {g : CSR} (r : Run g) (required : List Row)
   · exact fun row hr => (iffHit row).mpr (fair.1 row hr)
   · exact fun p hp hit => (iffHit p.2).mpr (fair.2 p hp ((iffHit p.1).mp hit))
 
+/-- An explicit infinite walk obtained by cycling through the edge word.
+The cursor always points at the first pending edge. On consuming the last
+edge it reloads the cycle, even if the stem is empty. -/
+def nextList (cycle xs : List Nat) : List Nat :=
+  match xs with
+  | [] => cycle
+  | e :: es => e :: es
+
+def play (g : CSR) (w : Witness) : Nat → Nat × List Nat
+  | 0 => (w.root, nextList w.cycle w.stem)
+  | i+1 =>
+    let a := play g w i
+    (g.targets (a.2.headD 0),nextList w.cycle a.2.tail)
+
+def playEdge (g : CSR) (w : Witness) (i : Nat) := (play g w i).2.headD 0
+
+theorem play_chunk (g : CSR) (w : Witness) (xs : List Nat) (t u v : Nat)
+    (start : play g w t = (u,nextList w.cycle xs)) (path : Walk g u xs v) :
+    play g w (t+xs.length) = (v,w.cycle) ∧
+    (∀ i, t ≤ i → i < t+xs.length →
+      Legal g (play g w i).1 (playEdge g w i) ∧ playEdge g w i ∈ xs) ∧
+    (∀ e ∈ xs, ∃ i, t ≤ i ∧ i < t+xs.length ∧ playEdge g w i = e) := by
+  induction xs generalizing t u with
+  | nil =>
+    change u = v at path
+    subst v
+    refine ⟨start,?_,?_⟩
+    · intro i lo hi
+      simp only [List.length_nil] at hi
+      omega
+    · simp
+  | cons e es ih =>
+    change play g w t = (u,e::es) at start
+    change Legal g u e ∧ Walk g (g.targets e) es v at path
+    have step : play g w (t+1) = (g.targets e,nextList w.cycle es) := by
+      rw [play,start]
+      rfl
+    obtain ⟨finish,legal,visit⟩ := ih (t+1) (g.targets e) step path.2
+    have atT : playEdge g w t = e := by
+      unfold playEdge
+      rw [start]
+      rfl
+    rw [List.length_cons,show t+(es.length+1) = t+1+es.length by omega]
+    refine ⟨finish,?_,?_⟩
+    · intro i lo hi
+      by_cases eq : i = t
+      · subst i
+        rw [atT,start]
+        exact ⟨path.1,List.mem_cons.mpr (.inl rfl)⟩
+      have facts := legal i (by omega) hi
+      exact ⟨facts.1,List.mem_cons.mpr (.inr facts.2)⟩
+    · intro f hf
+      rcases List.mem_cons.mp hf with same | tail
+      · exact ⟨t,by omega,by omega,atT.trans same.symm⟩
+      obtain ⟨j,lo,hi,eq⟩ := visit f tail
+      exact ⟨j,by omega,hi,eq⟩
+
+theorem replay_accepting_run_exact (g : CSR) (w : Witness) (required : List Row)
+    (pairs : List (Row × Row)) (ok : replay g w required pairs = true) :
+    ∃ r : Run g, AcceptRun r required pairs ∧ r.edge = playEdge g w ∧ r.vertex 0 = w.root := by
+  obtain ⟨header,s,stem,cycle,accepted⟩ := (replay_correct g w required pairs).mp ok
+  have pos : 0 < w.cycle.length := List.length_pos_iff.mpr header.2.2.2
+  have init : play g w 0 = (w.root,nextList w.cycle w.stem) := rfl
+  obtain ⟨finish,legal,_⟩ := play_chunk g w w.stem 0 w.root s init stem
+  rw [Nat.zero_add] at finish
+  have reload : nextList w.cycle w.cycle = w.cycle := by
+    cases h : w.cycle with
+    | nil => rfl
+    | cons e es => rfl
+  have cycles : ∀ n, play g w (w.stem.length + n*w.cycle.length) = (s,w.cycle) := by
+    intro n
+    induction n with
+    | zero => simpa using finish
+    | succ n ih =>
+      rw [Nat.succ_mul,← Nat.add_assoc]
+      exact (play_chunk g w w.cycle _ s s (by rw [reload]; exact ih) cycle).1
+  have blocks (n : Nat) := play_chunk g w w.cycle
+    (w.stem.length+n*w.cycle.length) s s (by rw [reload]; exact cycles n) cycle
+  have tail : ∀ i, w.stem.length ≤ i →
+      Legal g (play g w i).1 (playEdge g w i) ∧ playEdge g w i ∈ w.cycle := by
+    intro i hi
+    let n := (i-w.stem.length) / w.cycle.length
+    have lo : n*w.cycle.length ≤ i-w.stem.length := Nat.div_mul_le_self _ _
+    have hi' : i-w.stem.length < n*w.cycle.length+w.cycle.length := by
+      have bound := Nat.mod_lt (i-w.stem.length) pos
+      have div := Nat.mod_add_div (i-w.stem.length) w.cycle.length
+      rw [Nat.mul_comm w.cycle.length] at div
+      unfold n
+      omega
+    exact (blocks n).2.1 i (by omega) (by omega)
+  let r : Run g := {
+    vertex := fun i => (play g w i).1
+    edge := playEdge g w
+    root := header.2.2.1
+    legal := by
+      intro i
+      by_cases h : w.stem.length ≤ i
+      · exact (tail i h).1
+      · exact (legal i (by omega) (by omega)).1
+    advance := fun _ => rfl }
+  have hit (row : Row) : InfOften (fun i => row (r.edge i) = true) ↔ Hit w.cycle row := by
+    constructor
+    · intro inf
+      obtain ⟨i,hi,hh⟩ := inf w.stem.length
+      exact ⟨r.edge i,(tail i hi).2,hh⟩
+    · intro ⟨e,he,hr⟩ n
+      obtain ⟨i,lo,_,eq⟩ := (blocks n).2.2 e he
+      have le : n ≤ n*w.cycle.length := by
+        simpa using Nat.mul_le_mul_left n pos
+      exact ⟨i,by omega,by change row (playEdge g w i) = true; rw [eq]; exact hr⟩
+  refine ⟨r,⟨?_,?_⟩,rfl,rfl⟩
+  · exact fun row h => (hit row).mpr (accepted.1 row h)
+  · exact fun p hp h => (hit p.2).mpr (accepted.2 p hp ((hit p.1).mp h))
+
+theorem replay_accepting_run (g : CSR) (w : Witness) (required : List Row)
+    (pairs : List (Row × Row)) (ok : replay g w required pairs = true) :
+    ∃ r : Run g, AcceptRun r required pairs := by
+  obtain ⟨r,h,_,_⟩ := replay_accepting_run_exact g w required pairs ok
+  exact ⟨r,h⟩
+
+theorem fair_lasso_iff (g : CSR) (required : List Row) (pairs : List (Row × Row)) :
+    (∃ r : Run g, AcceptRun r required pairs) ↔
+    ∃ w : Witness, replay g w required pairs = true :=
+  ⟨fun ⟨r,h⟩ => accepting_run_replays r required pairs h,
+   fun ⟨w,h⟩ => replay_accepting_run g w required pairs h⟩
+
+/- The Blood implementation searches forward for the first required hit,
+   and keeps replacing the response until it has the last one. Reading
+   the reversed row with the same first-hit procedure gives that last hit.
+   SRTL Accept.lean met_loop_spec handles marker hits, but does not choose
+   this pair of first/last policies. -/
+def firstHit (r : Row) : List Nat → List Nat
+  | [] => []
+  | e::es => if r e then [e] else firstHit r es
+
+theorem firstHit_sound (r : Row) (xs : List Nat) :
+    (∀ e ∈ firstHit r xs, e ∈ xs ∧ r e = true) ∧
+    (Hit xs r → Hit (firstHit r xs) r) := by
+  induction xs with
+  | nil => simp [firstHit,Hit]
+  | cons e es ih =>
+    cases h : r e with
+    | true => simp [firstHit,h,Hit]
+    | false =>
+      rw [firstHit,ite_eq_right (by simp [h])]
+      constructor
+      · intro f hf
+        have found := ih.1 f hf
+        exact ⟨List.mem_cons.mpr (.inr found.1),found.2⟩
+      · intro ⟨f,hf,hr⟩
+        apply ih.2
+        rcases List.mem_cons.mp hf with same | mem
+        · subst f
+          simp [h] at hr
+        · exact ⟨f,mem,hr⟩
+
+def requiredChosen (inside : List Nat) (required : List Row) :=
+  required.flatMap (fun r => firstHit r inside)
+
+def responseChosen (inside : List Nat) (pairs : List (Row × Row)) :=
+  pairs.flatMap (fun p => if inside.any p.1 then firstHit p.2 inside.reverse else [])
+
+def ensureEdge (inside : List Nat) : List Nat → List Nat
+  | [] => inside.take 1
+  | x :: xs => x :: xs
+
+def chooseEdges (inside : List Nat) (required : List Row) (pairs : List (Row × Row)) :=
+  ensureEdge inside (requiredChosen inside required ++ responseChosen inside pairs)
+
+theorem chosen_contract (inside : List Nat) (required : List Row)
+    (pairs : List (Row × Row)) (ok : classify inside required pairs = .accept) :
+    let chosen := chooseEdges inside required pairs
+    chosen ≠ [] ∧ (∀ e ∈ chosen, e ∈ inside) ∧
+    (∀ r ∈ required, Hit chosen r) ∧ (∀ p ∈ pairs, Hit inside p.1 → Hit chosen p.2) := by
+  obtain ⟨ne,rq,ps⟩ := (classify_accept inside required pairs).mp ok
+  let both := requiredChosen inside required ++ responseChosen inside pairs
+  have all : ∀ e ∈ both, e ∈ inside := by
+    intro e he
+    rcases List.mem_append.mp he with left | right
+    · obtain ⟨r,_,h⟩ := List.mem_flatMap.mp left
+      exact ((firstHit_sound r inside).1 e h).1
+    · obtain ⟨p,_,h⟩ := List.mem_flatMap.mp right
+      change e ∈ (if inside.any p.1 then firstHit p.2 inside.reverse else []) at h
+      split at h
+      · exact List.mem_reverse.mp (((firstHit_sound p.2 inside.reverse).1 e h).1)
+      · exact False.elim (List.not_mem_nil h)
+  let chosen := chooseEdges inside required pairs
+  have shape : chosen ≠ [] ∧ (∀ e ∈ chosen, e ∈ inside) ∧ (∀ e ∈ both, e ∈ chosen) := by
+    have eq : chosen = ensureEdge inside both := rfl
+    rw [eq]
+    cases hb : both with
+    | nil =>
+      cases inside with
+      | nil => exact False.elim (ne rfl)
+      | cons e es => simp [ensureEdge]
+    | cons x xs =>
+      rw [hb] at all
+      exact ⟨by simp,all,fun _ he => he⟩
+  refine ⟨shape.1,shape.2.1,?_,?_⟩
+  · intro r hr
+    obtain ⟨e,he,hit⟩ := (firstHit_sound r inside).2 (rq r hr)
+    exact ⟨e,shape.2.2 e (List.mem_append.mpr (.inl
+      (List.mem_flatMap.mpr ⟨r,hr,he⟩))),hit⟩
+  · intro p hp h
+    have active := (hit_iff inside p.1).mpr h
+    obtain ⟨f,hf,hit⟩ := ps p hp h
+    obtain ⟨e,he,hr⟩ := (firstHit_sound p.2 inside.reverse).2
+      ⟨f,List.mem_reverse.mpr hf,hit⟩
+    refine ⟨e,shape.2.2 e (List.mem_append.mpr (.inr
+      (List.mem_flatMap.mpr ⟨p,hp,?_⟩))),hr⟩
+    change e ∈ (if inside.any p.1 then firstHit p.2 inside.reverse else [])
+    rw [ite_eq_left active]
+    exact he
+
+theorem selected_witness {g : CSR} {keep : Row} (p : FrozenPartition g keep)
+    (c : Nat) (inside : List Nat) (src : Nat → Nat) (index : SourceIndex g src)
+    (captured : ∀ e, e ∈ inside ↔ Internal g keep p.label c e)
+    (required : List Row) (pairs : List (Row × Row))
+    (ok : classify inside required pairs = .accept) :
+    ∃ w : Witness, replay g w required pairs = true := by
+  obtain ⟨ne,sub,hreq,hpair⟩ := chosen_contract inside required pairs ok
+  let chosen := chooseEdges inside required pairs
+  have edge : ∃ e, e ∈ chosen := by
+    change chosen ≠ [] at ne
+    cases chosen with
+    | nil => exact False.elim (ne rfl)
+    | cons e es => exact ⟨e,by simp⟩
+  obtain ⟨e,he⟩ := edge
+  obtain ⟨u,hu,_,_,lu,_⟩ := (captured e).mp (sub e he)
+  obtain ⟨r,hr,xs,hx⟩ := hu
+  exact component_witness g (frozenComponent p c inside src index captured)
+    chosen r u xs required pairs hr hx ⟨⟨r,hr,xs,hx⟩,lu⟩ ne sub hreq hpair
+
+/- Kosaraju uses decreasing finish order and a reverse traversal. There is
+   no direct analogue of this choice of algorithm in pinned SRTL
+   Components.lean, where enter_inv, merge_step and close_inv maintain a
+   pending-component stack. The common invariant is closure of swept
+   edges. At pop time a previously swept target is either already finished
+   or an active ancestor with a retained path to the vertex about to pop. -/
+def PopBoundary (g : CSR) (keep : Row) (rank : Nat → Nat) : Prop :=
+  ∀ x u e, RootReach g x → RootReach g u → rank u ≤ rank x →
+    Legal g u e → keep e = true → rank x < rank (g.targets e) →
+    KeepReach g keep (g.targets e) x
+
+theorem kept_refl (g : CSR) (keep : Row) (u : Nat) : KeepReach g keep u u :=
+  ⟨[],rfl,by simp⟩
+
+theorem first_exit {g : CSR} {keep : Row} {x u s : Nat} (rank : Nat → Nat)
+    (reach : RootReach g u) (low : rank u ≤ rank x) (high : rank x < rank s)
+    (path : KeepReach g keep u s) :
+    ∃ v e, RootReach g v ∧ rank v ≤ rank x ∧ Legal g v e ∧ keep e = true ∧
+      rank x < rank (g.targets e) ∧ KeepReach g keep u (g.targets e) := by
+  obtain ⟨xs,walk,hk⟩ := path
+  induction xs generalizing u with
+  | nil =>
+    change u = s at walk
+    subst u
+    omega
+  | cons e es ih =>
+    change Legal g u e ∧ Walk g (g.targets e) es s at walk
+    have he := hk e (by simp)
+    have one := keep_step walk.1 he
+    by_cases h : rank x < rank (g.targets e)
+    · exact ⟨u,e,reach,low,walk.1,he,h,one⟩
+    have rest : ∀ f ∈ es, keep f = true :=
+      fun f hf => hk f (List.mem_cons.mpr (.inr hf))
+    obtain ⟨v,f,hv,lr,leg,kf,gt,tail⟩ :=
+      ih (root_step reach walk.1) (by omega) walk.2 rest
+    exact ⟨v,f,hv,lr,leg,kf,gt,keep_trans one tail⟩
+
+/-- The reverse flood of the highest unfinished vertex cannot gather a
+foreign component. The residual domain is successor-closed, even if a
+previous component's internal edges have already been discarded. -/
+theorem reverse_seed {g : CSR} {keep : Row} (rank : Nat → Nat)
+    (boundary : PopBoundary g keep rank) (pending : Nat → Prop)
+    (closed : ∀ u v, pending u → KeepReach g keep u v → pending v)
+    (valid : ∀ u, pending u → RootReach g u) (s : Nat)
+    (last : ∀ u, pending u → u ≠ s → rank u < rank s)
+    (u : Nat) (hu : pending u) (path : KeepReach g keep u s) :
+    KeepReach g keep s u := by
+  suffices solve : ∀ n x, rank s ≤ rank x + n → pending x →
+      KeepReach g keep x s → KeepReach g keep s x by
+    exact solve (rank s) u (by omega) hu path
+  intro n
+  induction n with
+  | zero =>
+    intro x le hx _
+    by_cases eq : x = s
+    · subst x; exact kept_refl _ _ _
+    · have := last x hx eq
+      omega
+  | succ n ih =>
+    intro x le hx xs
+    by_cases eq : x = s
+    · subst x; exact kept_refl _ _ _
+    have lt := last x hx eq
+    obtain ⟨v,e,hv,lo,leg,hk,gt,step⟩ :=
+      first_exit rank (valid x hx) (Nat.le_refl _) lt xs
+    have back := boundary x v e (valid x hx) hv lo leg hk gt
+    exact keep_trans (ih (g.targets e) (by omega)
+      (closed x _ hx step) (keep_trans back xs)) back
+
+theorem reverse_component {g : CSR} {keep : Row} (rank : Nat → Nat)
+    (boundary : PopBoundary g keep rank) (pending : Nat → Prop)
+    (closed : ∀ u v, pending u → KeepReach g keep u v → pending v)
+    (valid : ∀ u, pending u → RootReach g u) (s : Nat)
+    (last : ∀ u, pending u → u ≠ s → rank u < rank s)
+    (u : Nat) (hu : pending u) :
+    KeepReach g keep u s ↔ SameSCC g keep s u :=
+  ⟨fun path => ⟨reverse_seed rank boundary pending closed valid s last u hu path,path⟩,
+    fun h => h.2⟩
+
+theorem pending_after {g : CSR} {keep : Row} (pending : Nat → Prop)
+    (closed : ∀ u v, pending u → KeepReach g keep u v → pending v)
+    (s u v : Nat) (hu : pending u ∧ ¬ KeepReach g keep u s)
+    (uv : KeepReach g keep u v) :
+    pending v ∧ ¬ KeepReach g keep v s :=
+  ⟨closed u v hu.1 uv,fun vs => hu.2 (keep_trans uv vs)⟩
+
+/-- The discovery/pop projection of fair_finish. The rank of a popped
+vertex is the slot written into the output order. Skipped edges have no
+observable effect on this projection. The pop rule checks all kept
+outgoing edges, including self edges and previously seen targets.
+The cursor refinement must provide this coverage at offsets[v+1]. -/
+inductive FinishTrace (g : CSR) (keep : Row) (rank : Nat → Nat) :
+    Nat → List Nat → Prop where
+  | beginScan : FinishTrace g keep rank 0 []
+  | seed {n s} : FinishTrace g keep rank n [] → RootReach g s →
+      FinishTrace g keep rank n [s]
+  | push {n x st e} : FinishTrace g keep rank n (x::st) →
+      Legal g x e → keep e = true →
+      FinishTrace g keep rank n (g.targets e::x::st)
+  | pop {n x st} : FinishTrace g keep rank n (x::st) → rank x = n →
+      (∀ e, Legal g x e → keep e = true →
+        rank (g.targets e) < n ∨ g.targets e ∈ x::st) →
+      FinishTrace g keep rank (n+1) st
+
+structure FinishInv (g : CSR) (keep : Row) (rank : Nat → Nat)
+    (n : Nat) (st : List Nat) : Prop where
+  vertices : ∀ u ∈ st, RootReach g u
+  spine : List.Pairwise (fun x a => KeepReach g keep a x) st
+  swept : ∀ u e, RootReach g u → rank u < n → Legal g u e → keep e = true →
+    rank (g.targets e) < n ∨ g.targets e ∈ st
+  past : ∀ x u e, RootReach g x → rank x < n → RootReach g u → rank u ≤ rank x →
+    Legal g u e → keep e = true → rank x < rank (g.targets e) →
+    KeepReach g keep (g.targets e) x
+
+theorem finish_inv {g : CSR} {keep : Row} {rank : Nat → Nat}
+    (inj : ∀ u v, RootReach g u → RootReach g v → rank u = rank v → u = v)
+    {n : Nat} {st : List Nat} (trace : FinishTrace g keep rank n st) :
+    FinishInv g keep rank n st := by
+  induction trace with
+  | beginScan =>
+    exact ⟨by simp,by simp,fun _ _ _ h => False.elim (Nat.not_lt_zero _ h),
+      fun _ _ _ _ h => False.elim (Nat.not_lt_zero _ h)⟩
+  | @seed n s _ hs ih =>
+    refine ⟨by simpa using hs,by simp,?_,ih.past⟩
+    intro u e hu lt leg hk
+    exact Or.inl ((ih.swept u e hu lt leg hk).resolve_right (fun h => List.not_mem_nil h))
+  | @push n x st e _ leg hk ih =>
+    have hx := ih.vertices x (by simp)
+    refine ⟨?_,List.pairwise_cons.mpr ⟨?_,ih.spine⟩,?_,ih.past⟩
+    · intro u hu
+      rcases List.mem_cons.mp hu with eq | tail
+      · subst u
+        exact root_step hx leg
+      · exact ih.vertices u tail
+    · intro a ha
+      have one := keep_step leg hk
+      rcases List.mem_cons.mp ha with eq | tail
+      · subst a; exact one
+      · exact keep_trans ((List.pairwise_cons.mp ih.spine).1 a tail) one
+    · intro u f hu lt edge k
+      exact (ih.swept u f hu lt edge k).imp_right (fun h => List.mem_cons.mpr (.inr h))
+  | @pop n x st _ slot examined ih =>
+    have hx := ih.vertices x (by simp)
+    have covers : ∀ u e, RootReach g u → rank u ≤ n → Legal g u e → keep e = true →
+        rank (g.targets e) < n ∨ g.targets e ∈ x::st := by
+      intro u e hu le leg hk
+      by_cases lt : rank u < n
+      · exact ih.swept u e hu lt leg hk
+      have eq := inj u x hu hx (by omega)
+      subst u
+      exact examined e leg hk
+    refine ⟨fun u hu => ih.vertices u (List.mem_cons.mpr (.inr hu)),
+      (List.pairwise_cons.mp ih.spine).2,?_,?_⟩
+    · intro u e hu le leg hk
+      rcases covers u e hu (by omega) leg hk with old | active
+      · exact Or.inl (by omega)
+      rcases List.mem_cons.mp active with eq | tail
+      · exact Or.inl (by rw [eq,slot]; omega)
+      · exact Or.inr tail
+    · intro y u e hy ly hu le leg hk late
+      by_cases old : rank y < n
+      · exact ih.past y u e hy old hu le leg hk late
+      have eq := inj y x hy hx (by omega)
+      subst y
+      rcases covers u e hu (by omega) leg hk with early | active
+      · omega
+      rcases List.mem_cons.mp active with same | tail
+      · rw [same] at late
+        omega
+      · exact (List.pairwise_cons.mp ih.spine).1 _ tail
+
+theorem finish_boundary {g : CSR} {keep : Row} {rank : Nat → Nat} {n : Nat}
+    (inj : ∀ u v, RootReach g u → RootReach g v → rank u = rank v → u = v)
+    (complete : ∀ u, RootReach g u → rank u < n)
+    (trace : FinishTrace g keep rank n []) : PopBoundary g keep rank := by
+  intro x u e hx hu le leg hk gt
+  exact (finish_inv inj trace).past x u e hx (complete x hx) hu le leg hk gt
+
+/-- Least closure computation for the reverse queue. The constructor
+adds a vertex by following a real unpruned incoming edge of a member.
+Termination of the worklist is represented separately by closedness. -/
+inductive ReverseMember (g : CSR) (keep : Row) (pending : Nat → Prop) (s : Nat) :
+    Nat → Prop where
+  | seed : ReverseMember g keep pending s s
+  | via {u e} : pending u → Legal g u e → keep e = true →
+      ReverseMember g keep pending s (g.targets e) → ReverseMember g keep pending s u
+
+theorem reverse_flood_iff {g : CSR} {keep : Row} {pending : Nat → Prop}
+    (closed : ∀ u v, pending u → KeepReach g keep u v → pending v)
+    {s u : Nat} (hu : pending u) :
+    ReverseMember g keep pending s u ↔ KeepReach g keep u s := by
+  constructor
+  · intro h
+    clear hu
+    induction h with
+    | seed => exact kept_refl _ _ _
+    | via _ leg hk _ ih => exact keep_trans (keep_step leg hk) ih
+  · rintro ⟨xs,walk,hk⟩
+    induction xs generalizing u with
+    | nil =>
+      change u = s at walk
+      subst u
+      exact .seed
+    | cons e es ih =>
+      change Legal g u e ∧ Walk g (g.targets e) es s at walk
+      have h := hk e (by simp)
+      exact .via hu walk.1 h (ih (closed u _ hu (keep_step walk.1 h)) walk.2
+        (fun f hf => hk f (List.mem_cons.mpr (.inr hf))))
+
+/-- A reverse pass consumes pending seeds in decreasing finish order.
+The shape of the certificate is a sequence of closed floods; the
+conclusion that its computed labels are SCCs is proved below. -/
+inductive ReversePass (g : CSR) (keep : Row) (rank label : Nat → Nat) :
+    (Nat → Prop) → Prop where
+  | empty {pending : Nat → Prop} :
+      (∀ u, ¬ pending u) → ReversePass g keep rank label pending
+  | flood {pending : Nat → Prop} {s : Nat} :
+      pending s →
+      (∀ u, pending u → u ≠ s → rank u < rank s) →
+      (∀ u, pending u → ReverseMember g keep pending s u → label u = s) →
+      ReversePass g keep rank label (fun u => pending u ∧ ¬ ReverseMember g keep pending s u) →
+      ReversePass g keep rank label pending
+
+theorem pass_partition {g : CSR} {keep : Row} {rank label : Nat → Nat}
+    (boundary : PopBoundary g keep rank) {pending : Nat → Prop}
+    (pass : ReversePass g keep rank label pending)
+    (closed : ∀ u v, pending u → KeepReach g keep u v → pending v)
+    (valid : ∀ u, pending u → RootReach g u) :
+    (∀ u, pending u → pending (label u)) ∧
+    (∀ u v, pending u → pending v → (label u = label v ↔ SameSCC g keep u v)) := by
+  induction pass with
+  | empty none =>
+    exact ⟨fun u hu => False.elim (none u hu),fun u _ hu => False.elim (none u hu)⟩
+  | @flood pending s seed last setLabel _ ih =>
+    let rest := fun u => pending u ∧ ¬ ReverseMember g keep pending s u
+    have cl : ∀ u v, rest u → KeepReach g keep u v → rest v := by
+      intro u v hu uv
+      have hv := closed u v hu.1 uv
+      exact ⟨hv,fun h => hu.2 ((reverse_flood_iff closed hu.1).mpr
+        (keep_trans uv ((reverse_flood_iff closed hv).mp h)))⟩
+    obtain ⟨inRest,equal⟩ := ih cl (fun u h => valid u h.1)
+    have assigned (u : Nat) (hu : pending u) :
+        label u = s ↔ KeepReach g keep u s := by
+      constructor
+      · intro eq
+        by_cases seen : ReverseMember g keep pending s u
+        · exact (reverse_flood_iff closed hu).mp seen
+        have no := (inRest u ⟨hu,seen⟩).2
+        rw [eq] at no
+        exact False.elim (no .seed)
+      · exact fun h => setLabel u hu ((reverse_flood_iff closed hu).mpr h)
+    constructor
+    · intro u hu
+      by_cases seen : ReverseMember g keep pending s u
+      · rw [setLabel u hu seen]
+        exact seed
+      · exact (inRest u ⟨hu,seen⟩).1
+    · intro u v hu hv
+      by_cases us : KeepReach g keep u s
+      · have su := reverse_seed rank boundary pending closed valid s last u hu us
+        constructor
+        · intro eq
+          have vs := (assigned v hv).mp (eq.symm.trans ((assigned u hu).mpr us))
+          have sv := reverse_seed rank boundary pending closed valid s last v hv vs
+          exact ⟨keep_trans us sv,keep_trans vs su⟩
+        · intro h
+          exact ((assigned u hu).mpr us).trans
+            ((assigned v hv).mpr (keep_trans h.2 us)).symm
+      · by_cases vs : KeepReach g keep v s
+        · constructor
+          · intro eq
+            exact False.elim (us ((assigned u hu).mp (eq.trans ((assigned v hv).mpr vs))))
+          · intro h
+            exact False.elim (us (keep_trans h.1 vs))
+        · exact equal u v ⟨hu,fun h => us ((reverse_flood_iff closed hu).mp h)⟩
+            ⟨hv,fun h => vs ((reverse_flood_iff closed hv).mp h)⟩
+
+theorem root_kept {g : CSR} {keep : Row} (u v : Nat) (hu : RootReach g u)
+    (path : KeepReach g keep u v) : RootReach g v := by
+  obtain ⟨r,hr,xs,hx⟩ := hu
+  obtain ⟨ys,hy,_⟩ := path
+  exact ⟨r,hr,xs ++ ys,walk_append g xs ys r u v hx hy⟩
+
+def kosarajuPartition {g : CSR} {keep : Row} {rank label : Nat → Nat} {n : Nat}
+    (inj : ∀ u v, RootReach g u → RootReach g v → rank u = rank v → u = v)
+    (complete : ∀ u, RootReach g u → rank u < n)
+    (finish : FinishTrace g keep rank n [])
+    (reversePass : ReversePass g keep rank label (RootReach g)) :
+    FrozenPartition g keep :=
+  ⟨label,(pass_partition (finish_boundary inj complete finish) reversePass
+    root_kept (fun _ h => h)).2⟩
+
+/-- An enumeration need only include labels with a nonempty internal row.
+The captured rows are formed at entry, before sequential mask updates. -/
+structure Round (g : CSR) (entry : Row) where
+  partition : FrozenPartition g entry
+  ids : List Nat
+  rows : Nat → List Nat
+  captured : ∀ c e, e ∈ rows c ↔ Internal g entry partition.label c e
+  covers : ∀ c e, e ∈ rows c → c ∈ ids
+
+structure ScanResult where
+  accepted : Bool
+  changed : Bool
+  live : Row
+
+def sweep (rows : Nat → List Nat) (required : List Row) (pairs : List (Row × Row))
+    : List Nat → Row → ScanResult
+  | [], live => ⟨false,false,live⟩
+  | c::cs, live =>
+    match classify (rows c) required pairs with
+    | .skip => sweep rows required pairs cs live
+    | .accept => ⟨true,false,live⟩
+    | .cut =>
+      let next := sweep rows required pairs cs (prunePairs (rows c) live pairs)
+      ⟨next.accepted,true,next.live⟩
+
+theorem sweep_subset (rows : Nat → List Nat) (required : List Row)
+    (pairs : List (Row × Row)) (ids : List Nat) (live : Row) (e : Nat)
+    (h : (sweep rows required pairs ids live).live e = true) : live e = true := by
+  induction ids generalizing live with
+  | nil => exact h
+  | cons c cs ih =>
+    rw [sweep] at h
+    cases hd : classify (rows c) required pairs with
+    | skip => rw [hd] at h; exact ih live h
+    | accept => rw [hd] at h; exact h
+    | cut =>
+      rw [hd] at h
+      exact prunePairs_subset (rows c) pairs live e (ih (prunePairs (rows c) live pairs) h)
+
+theorem sweep_preserves {g : CSR} (shape : Shape g) {entry : Row} (round : Round g entry)
+    (required : List Row) (pairs : List (Row × Row)) (r : Run g)
+    (fair : AcceptRun r required pairs)
+    (initial : ∀ e, Recurring r.edge e → entry e = true)
+    (ids : List Nat) (live : Row)
+    (kept : ∀ e, Recurring r.edge e → live e = true) :
+    ∀ e, Recurring r.edge e → (sweep round.rows required pairs ids live).live e = true := by
+  induction ids generalizing live with
+  | nil => exact kept
+  | cons c cs ih =>
+    rw [sweep]
+    cases classify (round.rows c) required pairs with
+    | skip => exact ih live kept
+    | accept => exact kept
+    | cut =>
+      exact ih (prunePairs (round.rows c) live pairs)
+        (prunePairs_preserves shape r entry live round.partition c (round.rows c)
+          (round.captured c) initial kept pairs fair.2)
+
+theorem classify_cut (inside : List Nat) (required : List Row)
+    (pairs : List (Row × Row)) (cut : classify inside required pairs = .cut) :
+    ∃ p ∈ pairs, badPair inside p = true := by
+  unfold classify at cut
+  split at cut
+  · cases cut
+  split at cut
+  · cases cut
+  split at cut
+  · rename_i h
+    exact List.any_eq_true.mp h
+  · cases cut
+
+/-- Count only the first deletion in a round. No later scan can put
+a removed edge back, even when multiple triggers use that same edge. -/
+theorem sweep_decreases {g : CSR} {entry : Row} (round : Round g entry)
+    (required : List Row) (pairs : List (Row × Row)) (ids : List Nat)
+    (changed : (sweep round.rows required pairs ids entry).changed = true) :
+    KeepCount (sweep round.rows required pairs ids entry).live g.edges <
+      KeepCount entry g.edges := by
+  induction ids with
+  | nil => cases changed
+  | cons c cs ih =>
+    rw [sweep] at changed ⊢
+    cases hd : classify (round.rows c) required pairs with
+    | skip =>
+      rw [hd] at changed
+      exact ih changed
+    | accept =>
+      rw [hd] at changed
+      cases changed
+    | cut =>
+      have untouched : ∀ e ∈ round.rows c, e < g.edges ∧ entry e = true := by
+        intro e he
+        obtain ⟨_,_,leg,k,_,_⟩ := (round.captured c e).mp he
+        exact ⟨leg.2.1,k⟩
+      have strict := prunePairs_strict (round.rows c) pairs entry g.edges
+        untouched (classify_cut _ _ _ hd)
+      have sub := count_mono
+        (sweep round.rows required pairs cs (prunePairs (round.rows c) entry pairs)).live
+        (prunePairs (round.rows c) entry pairs) g.edges
+        (fun e _ h => sweep_subset round.rows required pairs cs
+          (prunePairs (round.rows c) entry pairs) e h)
+      exact Nat.lt_of_le_of_lt sub strict
+
+theorem sweep_skips (rows : Nat → List Nat) (required : List Row)
+    (pairs : List (Row × Row)) (ids : List Nat) (live : Row)
+    (neg : (sweep rows required pairs ids live).accepted = false)
+    (stable : (sweep rows required pairs ids live).changed = false) :
+    ∀ c ∈ ids, classify (rows c) required pairs = .skip := by
+  induction ids with
+  | nil => simp
+  | cons c cs ih =>
+    rw [sweep] at neg stable
+    cases hd : classify (rows c) required pairs with
+    | accept => rw [hd] at neg; cases neg
+    | cut => rw [hd] at stable; cases stable
+    | skip =>
+      rw [hd] at neg stable
+      intro x hx
+      rcases List.mem_cons.mp hx with same | rest
+      · subst x; exact hd
+      · exact ih neg stable x rest
+
+theorem sweep_witness {g : CSR} {entry : Row} (round : Round g entry)
+    (src : Nat → Nat) (index : SourceIndex g src) (required : List Row)
+    (pairs : List (Row × Row)) (ids : List Nat) (live : Row)
+    (ok : (sweep round.rows required pairs ids live).accepted = true) :
+    ∃ w : Witness, replay g w required pairs = true := by
+  induction ids generalizing live with
+  | nil => cases ok
+  | cons c cs ih =>
+    rw [sweep] at ok
+    cases hd : classify (round.rows c) required pairs with
+    | skip => rw [hd] at ok; exact ih live ok
+    | cut =>
+      rw [hd] at ok
+      exact ih (prunePairs (round.rows c) live pairs) ok
+    | accept =>
+      exact selected_witness round.partition c (round.rows c) src index
+        (round.captured c) required pairs hd
+
+theorem sweep_rejects {g : CSR} {entry : Row} (round : Round g entry)
+    (required : List Row) (pairs : List (Row × Row))
+    (neg : (sweep round.rows required pairs round.ids entry).accepted = false)
+    (stable : (sweep round.rows required pairs round.ids entry).changed = false)
+    (r : Run g) (preserved : ∀ e, Recurring r.edge e → entry e = true) :
+    ¬ AcceptRun r required pairs := by
+  intro fair
+  obtain ⟨c,hc⟩ := support_component r entry round.partition preserved
+  have incl : ∀ e, Recurring r.edge e → e ∈ round.rows c :=
+    fun e he => (round.captured c e).mpr (hc e he)
+  obtain ⟨n,h⟩ := finite_cutoff r.edge g.edges
+  have mem := round.covers c _ (incl _ (h n (Nat.le_refl _) (r.legal n).2.1))
+  exact support_not_skipped r required pairs fair (round.rows c) incl
+    (sweep_skips _ _ _ _ _ neg stable c mem)
+
+/-- Bounded outer iteration. None records exhaustion of the mathematical
+termination bound, not a negative decision. -/
+def iterate (g : CSR) (rounds : ∀ k, Round g k) (required : List Row)
+    (pairs : List (Row × Row)) : Nat → Row → Option Bool
+  | 0, _ => none
+  | n+1, entry =>
+    let round := rounds entry
+    let result := sweep round.rows required pairs round.ids entry
+    if result.accepted then some true
+    else if result.changed then iterate g rounds required pairs n result.live
+    else some false
+
+theorem iterate_correct (g : CSR) (shape : Shape g) (src : Nat → Nat)
+    (index : SourceIndex g src) (rounds : ∀ k, Round g k) (required : List Row)
+    (pairs : List (Row × Row)) (fuel : Nat) (entry : Row)
+    (enough : KeepCount entry g.edges < fuel)
+    (safe : ∀ r : Run g, AcceptRun r required pairs →
+      ∀ e, Recurring r.edge e → entry e = true) :
+    ∃ answer, iterate g rounds required pairs fuel entry = some answer ∧
+      (answer = true ↔ ∃ r : Run g, AcceptRun r required pairs) := by
+  induction fuel generalizing entry with
+  | zero => omega
+  | succ n ih =>
+    let round := rounds entry
+    let result := sweep round.rows required pairs round.ids entry
+    rw [iterate]
+    change ∃ answer, (if result.accepted then some true else if result.changed then
+      iterate g rounds required pairs n result.live else some false) = some answer ∧ _
+    cases a : result.accepted with
+    | true =>
+      have witness := sweep_witness round src index required pairs round.ids entry a
+      exact ⟨true,rfl,fun _ => (fair_lasso_iff g required pairs).mpr witness,fun _ => rfl⟩
+    | false =>
+      cases c : result.changed with
+      | false =>
+        refine ⟨false,rfl,?_,?_⟩
+        · intro h; cases h
+        · rintro ⟨r,fair⟩
+          exact False.elim (sweep_rejects round required pairs a c r (safe r fair) fair)
+      | true =>
+        have smaller : KeepCount result.live g.edges < KeepCount entry g.edges :=
+          sweep_decreases round required pairs round.ids c
+        exact ih result.live (by omega) (fun r fair =>
+          sweep_preserves shape round required pairs r fair (safe r fair)
+            round.ids entry (safe r fair))
+
+theorem count_true (n : Nat) : KeepCount (fun _ => true) n = n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp [KeepCount,ih]
+
+/-- The outer loop requires at most one more sweep than the number of
+edges, independent of the number of Streett pairs. This result is generic
+over a sound partition and internal-row enumeration for each mask. -/
+theorem search_exact (g : CSR) (shape : Shape g) (src : Nat → Nat)
+    (index : SourceIndex g src) (rounds : ∀ k, Round g k) (required : List Row)
+    (pairs : List (Row × Row)) :
+    ∃ answer, iterate g rounds required pairs (g.edges+1) (fun _ => true) = some answer ∧
+      (answer = true ↔ ∃ r : Run g, AcceptRun r required pairs) :=
+  iterate_correct g shape src index rounds required pairs _ _ (by rw [count_true]; omega)
+    (fun _ _ _ _ => rfl)
+
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
 #print axioms row_recurrence
@@ -863,4 +1606,31 @@ theorem accepting_run_replays {g : CSR} (r : Run g) (required : List Row)
 #print axioms segment_index
 #print axioms closed_support
 #print axioms accepting_run_replays
+#print axioms play_chunk
+#print axioms replay_accepting_run_exact
+#print axioms replay_accepting_run
+#print axioms fair_lasso_iff
+#print axioms firstHit_sound
+#print axioms chosen_contract
+#print axioms selected_witness
+#print axioms kept_refl
+#print axioms first_exit
+#print axioms reverse_seed
+#print axioms reverse_component
+#print axioms pending_after
+#print axioms finish_inv
+#print axioms finish_boundary
+#print axioms reverse_flood_iff
+#print axioms pass_partition
+#print axioms root_kept
+#print axioms sweep_subset
+#print axioms sweep_preserves
+#print axioms classify_cut
+#print axioms sweep_decreases
+#print axioms sweep_skips
+#print axioms sweep_witness
+#print axioms sweep_rejects
+#print axioms iterate_correct
+#print axioms count_true
+#print axioms search_exact
 end SanguineFairSearch
