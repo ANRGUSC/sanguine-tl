@@ -1,0 +1,206 @@
+\documentclass[conference,letterpaper]{IEEEtran}
+\usepackage{amsmath,amssymb,booktabs,graphicx,url}
+\usepackage{tikz}
+\usepackage{microtype}
+\newcommand{\G}{\mathbf{G}}
+\newcommand{\F}{\mathbf{F}}
+\newcommand{\AG}{\mathbf{AG}}
+\newcommand{\speed}[1]{\ensuremath{#1\times}}
+\definecolor{build}{RGB}{27,72,110}
+\definecolor{check}{RGB}{35,151,139}
+\begin{document}
+\pdfinfo{/Title (Query Planning and Graph Construction in Stateright-TL and Sanguine-TL) /Author (Bhaskar Krishnamachari and Scott Moeller)}
+\title{Query Planning and Graph Construction in\\
+Stateright-TL and Sanguine-TL}
+\author{\IEEEauthorblockN{Bhaskar Krishnamachari}
+\IEEEauthorblockA{University of Southern California\\Los Angeles, CA, USA}
+\and
+\IEEEauthorblockN{Scott Moeller}
+\IEEEauthorblockA{Independent Researcher}}
+\maketitle
+\begin{abstract}
+A temporal model checker can spend more time constructing a graph than evaluating a property. We quantify this effect by supplying Stateright-TL and Sanguine-TL with identical bounded transition tables from Raft and Malachite models. On a Raft table with 1.06 million states, replacing a general temporal check with a scan accelerated a conjunctive safety query by factors of 313 and 272, respectively. Once both engines specialized the same invariant, graph construction and branching-time labeling dominated. Within Stateright-TL, flattening both adjacency directions accelerated labeling by a factor of 4.95 but reduced total time by only 16.2\%. On the smaller Malachite tables it increased total time. On a separate Raft run, replacing a temporary hash map with a dense index more than halved construction time for nested rows. A Rust port of the direct importer and labeling kernel closed 83.4\% of the Raft gap between implementation medians. Reserving graph storage in Sanguine-TL reduced direct import plus both queries by 29.6\% on Raft. We give the semantic conditions for the scan, examine the effect of fairness, and compare explicit and symbolic search on compact transition functions. The measurements distinguish the cost of a property from the cost of preparing its representation.
+\end{abstract}
+
+\section{Introduction}
+A protocol developer may ask whether every reachable state satisfies a safety condition, which states can still reach a violation, and how to reproduce a failure. These questions share a transition graph. Their answers require different evidence. A checker can stop at the first bad state for the first question, yet still need an exhaustive traversal for the second. Comparing the two running times directly would confound the algorithm with the requested output.
+
+We study Stateright-TL (SRTL), a temporal extension of the Rust model checker Stateright, and Sanguine-TL, an implementation in Blood~\cite{srtl,sg}. Both support linear temporal logic (LTL) and computation tree logic (CTL). The two implementations let us test the same algorithmic idea in different systems and then vary individual design decisions within one system. Our unit of comparison is a specified workload on a common finite graph.
+
+Automata-theoretic model checking reduces an LTL question to a search in a product of a system and an automaton~\cite{vw}. For a state invariant, standard reachability suffices~\cite{bk}. This distinction motivates three questions. How much does recognizing a safety formula save when a graph is already available? What work remains after both checkers exploit that reduction? When a model comes as a compact program, does its input space justify a symbolic search?
+
+Our contribution is a controlled decomposition of these costs across two implementations. We first vary the query plan while retaining the graph. We then hold the query plan fixed and vary storage and graph construction. We match the import and labeling kernels to isolate edge width and allocation effects. Finally, we test a separate decision between explicit search and symbolic bounded checking. Throughout, we distinguish correctness conditions for choosing an algorithm from empirical rules for choosing the fastest eligible one.
+
+\section{Local Queries and Fair Executions}
+\subsection{From a Temporal Formula to a Scan}
+Let $V$ be a finite set of states reachable from a nonempty root set $I$. Let $E$ be the set of labeled edges, including a silent self-loop at each deadlock. Every execution is infinite. Universal LTL quantifies over executions starting in $I$. A local Boolean expression $b$ may examine a state or an individual transition $(s,a,t)$. With no fairness constraints,
+\begin{align}
+ (V,E,I)\models \G b
+ &\iff \forall (s,a,t)\in E,\ b(s,a,t),\label{eq:edge}\\
+ (V,E,I)\models \neg\F b
+ &\iff (V,E,I)\models \G\neg b.\label{eq:never}
+\end{align}
+For a state predicate, the first test needs only one evaluation per vertex. For an initial condition, only the roots or the first edges out of them matter. The classifier checks the syntax of the Boolean body before selecting a scan. A nested temporal operator can depend on the continuation of the path and requires a different procedure.
+
+For~\eqref{eq:edge}, if every edge passes, then each step on every execution passes. Conversely, reachability gives a finite path from some root to the source of any failing edge. Append the edge and repeatedly follow one fixed legal successor at each state. Finiteness guarantees a repeated vertex. The resulting prefix and nonempty cycle form a lasso containing the failing transition. Retaining the action and its position distinguishes parallel transitions with the same endpoints. A witness checker can replay the prefix, check the offending step and confirm cycle closure.
+
+\subsection{The Fairness Guard}
+An arbitrary extension of a bad prefix may fail a fairness obligation. For example, let two initial vertices have only self-loops. One vertex is good and one is bad. In an interface with explicit enabledness, declare an action continuously enabled at the bad vertex even though neither self-loop performs it. Weak fairness excludes the run at that vertex. The remaining fair run satisfies the invariant, whereas the unguarded scan reports a violation.
+
+This example uses the enabledness override available in SRTL. Sanguine-TL derives enabledness from outgoing edges. Even under that convention, an arbitrary cycle can be unfair if it repeatedly ignores an available action. Both planners conservatively delegate every query with a nonempty fairness list to a general checker. The compact bounded interface declines such queries.
+
+We formalized the local reduction, existence of a lasso and the fairness guard in Lean 4.36.0~\cite{sg}. The dispatch theorem assumes a sound fallback. Our specification requires at least one admissible execution for a positive answer. In its absence, the result is inconclusive. The proofs concern the mathematical graph and classified formulas. Concrete parsing, graph completeness, fallback implementations and emitted witness structures remain separate obligations. Regression tests exercise weak and strong fairness, an impossible obligation and the choice between terminal stuttering and stuttering at every state.
+
+\section{Matched Graph Experiments}
+\subsection{Protocols and Measurement Boundaries}
+We export each protocol model once as a directed graph with states numbered in breadth-first discovery order, ordered successor lists, a root and a Boolean safety label $p$ per state. A three-server Raft~\cite{raft} example explores nine transitions from the initial state. The table contains 1,062,112 states, 3,184,716 edges and 237 states marked unsafe. The model permits loss of voting information on a crash. Its eight-step witness concerns this example under its crash assumptions.
+
+The Malachite~\cite{mal} experiment uses three driver instances with a fourth validator modeled as Byzantine. We compare an unmodified configuration and a variant with locking removed, both through depth 11. Each table has 13,558 states and 20,349 edges. The first has no bad states through the bound. The second has 166, with a five-step witness. The labels encode driver checks including agreement and locking. The matched sizes let us observe how the presence of a witness affects work.
+
+We check reachability, depth and frontier consistency, supply identical table bytes to each engine and compare every $\AG p$ label with an independent backward traversal from bad states. We check the root verdict against the native export and replay counterexamples. Stuttering at the boundary completes the finite table. A safety violation in the exported reachable set yields a bounded native failure. An infinite execution formed by stuttering at the horizon need not describe an actual protocol execution.
+
+\begin{table}[t]
+\centering
+\caption{Raft query time on a retained graph, median ms. The two columns per checker give the original and planned procedures.}
+\label{tab:plan}
+\begin{tabular}{lrrrr}
+\toprule
+&\multicolumn{2}{c}{SRTL}&\multicolumn{2}{c}{Sanguine-TL}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Formula & Original & Planned & Original & Planned\\
+\midrule
+$\G p$ & 487.143 & 0.549 & 0.046 & 0.046\\
+$\G(p_1\land p_2)$ & 528.505 & 1.688 & 492.769 & 1.813\\
+$\neg\F\neg p$ & 493.860 & 0.851 & 513.522 & 1.381\\
+$\F p$ & 149.454 & 149.051 & 10.459 & 10.482\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{The Effect of Formula Shape}
+For each checker we alternate the order of the original procedure and the planner on a retained graph, discard two warmup pairs and measure six pairs. Table~\ref{tab:plan} reports a run on an AMD EPYC 9V74. The first three rows express the same invariant. We split $p$ into requirements on even and odd state identifiers, each vacuously true outside its half. This isolates syntactic sensitivity while preserving the set of failing states. The final row exercises the general procedure.
+
+Sanguine-TL already recognized $\G p$ for atomic $p$. Rewriting this predicate as a conjunction raised its original median from 0.046 to 492.769 ms. The planner recovered most of the cost by inspecting the body. On the conjunction, the ratios of original to planned medians were \speed{313.15} for SRTL and \speed{271.74} for Sanguine-TL. On clean Malachite the corresponding ratios were \speed{23.10} and \speed{9.09}. Early termination on the first bad state can magnify the apparent benefit. Comparisons within a checker also avoid interpreting differences in predicate delivery, including Rust closures and precomputed Boolean arrays, as differences in the temporal algorithm.
+
+\subsection{Construction and Two Queries}
+We next time the construction of a reusable graph from a parsed table, CTL labeling for $\AG p$ at every vertex and the optimized LTL check of $\G p$ at the root. The two root answers must coincide, but the CTL query produces a full labeling and the LTL query can return a lasso. We sum all three times within a trial. Export, parsing, formula setup and external replay are excluded. A one-shot native invariant search could terminate before constructing the entire graph and would supply a different output.
+
+We run two process blocks per configuration, reversing the order in the second block and rotating the starting configuration across models. Each block includes one warmup and three retained trials. The ratio of median SRTL time to median Sanguine-TL time for Raft was 2.39, 2.34 and 2.36 in three paired runs. Ratios use times from the same job. In the first run, native exploration alone took 11.94 s, compared with 332 and 139 ms for the two graph workloads. The graph ratios thus describe the stage available for repeated analysis of a common export.
+
+\section{Disentangling Representation Costs}
+\subsection{Changing Adjacency Within SRTL}
+SRTL stores outgoing edges in per-state vectors with optional actions and action positions. Sanguine-TL uses separate arrays for offsets, targets and actions. SRTL explicitly stores terminal stutters. Sanguine-TL adds them during analysis. Both checkers assign identifiers to states, a process called interning. These differences make it difficult to infer the effect of a single representation decision from a cross-engine timing ratio.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize,x=.0125cm,y=.47cm]
+\foreach \t in {0,100,200,300,400}{
+ \draw[black!18] (\t,-.45) -- (\t,4.45);
+ \node[below] at (\t,-.5) {\t};}
+\foreach \i/\lab/\b/\c in {
+4/Base/214.19/131.39,
+3/Forward/250.78/112.07,
+2/Reverse/237.51/54.35,
+1/Both/261.31/26.53,
+0/Sanguine-TL/130.28/12.76}{
+ \node[anchor=east] at (0,\i) {\lab};
+ \fill[build] (0,\i-.29) rectangle (\b,\i+.29);
+ \fill[check] (\b,\i-.29) rectangle (\b+\c,\i+.29);}
+\node[anchor=west] at (0,5.05) {{\color{build}\rule{9pt}{6pt}} Construction\hspace{12pt}{\color{check}\rule{9pt}{6pt}} CTL labeling};
+\node[below] at (200,-1.27) {Median stage time (ms)};
+\end{tikzpicture}
+\caption{Raft stage costs. The first four rows vary SRTL adjacency. Separate stage medians illustrate the tradeoff. The optimized LTL stage takes less than 1.4 ms in every row and is omitted.}
+\label{fig:cost}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Graph construction plus both queries, median ms. Peak resident memory for Raft includes parsing and setup.}
+\label{tab:layout}
+\begin{tabular}{lrrrr}
+\toprule
+& \multicolumn{2}{c}{Raft} & \multicolumn{2}{c}{Malachite (ms)} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Configuration & ms & MiB & Clean & Fault \\
+\midrule
+SRTL base & 344.94 & 559.8 & 1.563 & 1.540\\
+SRTL forward & 359.34 & 404.5 & 1.268 & 1.272\\
+SRTL reverse & 292.48 & 506.8 & 1.502 & 1.492\\
+SRTL both & 289.18 & 354.2 & 1.962 & 1.899\\
+Sanguine-TL & 144.91 & 245.4 & 0.358 & 0.359\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We vary the forward graph and reverse index independently in SRTL. Forward compressed sparse row (CSR) storage retains edge records in traversal order in one vector with a row-offset array. Reverse CSR counts predecessors, prefix-sums the counts and fills a contiguous array. A separate Rust control held propagation code fixed while changing the predecessor index. On Raft it reduced combined index and propagation time by a factor of 4.12. We therefore measured the integrated checker to quantify how much of this local effect survives across stages.
+
+Figure~\ref{fig:cost} and Table~\ref{tab:layout} report measurements on an AMD EPYC 9V45 using rustc 1.100.1 and Blood 0.0.28. Each stage has its own median, so the sum of the bar segments need not equal a median total. With both CSR changes, Raft labeling fell from 131.39 to 26.53 ms, while construction rose from 214.19 to 261.31 ms. The median total fell by 16.2\% and peak resident memory fell by 36.7\%. The fraction of the original time difference recovered was
+\[
+  \frac{344.94-289.18}{344.94-144.91}=27.9\%.
+\]
+Reverse CSR alone took 280--306 ms across the six trials, overlapping the 284--296 ms range for both changes.
+
+On Malachite, forward CSR alone gave the lowest SRTL median in both cases. Using both changes made the clean case 25.5\% slower than the base configuration. Labeling fell from 0.463 to 0.125 ms while construction rose from 1.080 to 1.802 ms. The reverse index is built after the graph. The earlier construction difference therefore cannot be charged directly to reverse indexing. Compiler choices and allocation history across trials remain possible explanations.
+\subsection{Graph Construction and State Interning}
+\input{construction.tex}
+
+\input{ablation.tex}
+\section{Choosing a Search on Compact Models}
+\subsection{A Different Representation of the Problem}
+A compact step function $s'=f(s,i)$ with a finite input alphabet allows a checker to reason about executions without first enumerating the entire graph. For an initial state $s_0$ and horizon $k$, a violation is a sequence of at most $k$ inputs reaching a bad state. A symbolic bounded checker can encode the sequence and transition constraints together~\cite{bmc}. Explicit breadth-first search (BFS) can instead merge identical tuples when all relevant history resides in the state and the transition function is time independent.
+
+One practical question is whether a small exploratory search can certify safety. Let $S$ be a set of checked states with ranks $d(s)$ and $d(s_0)=0$. Suppose that for every $s\in S$ with $d(s)<k$ and every input $i$, $f(s,i)\in S$ and $d(f(s,i))\le d(s)+1$. Induction on the input sequence covers every state reachable through $k$ steps. Hence checking all of $S$ suffices if $s_0\in S$. A probe restricted to a subset of inputs lacks this guarantee. A replayed violation still suffices for refutation. We checked both arguments and a counterexample to restricted coverage in Lean~\cite{sg}.
+
+\begin{table}[t]
+\centering
+\caption{Median bounded search time (ms). Rows within each pair compare the original and faulty step functions.}
+\label{tab:compact}
+\begin{tabular}{lrrrr}
+\toprule
+Model & BFS & Manyan & Z3 & Auto\\
+\midrule
+Raft & 21.17 & 199.72 & 259.88 & 21.43\\
+Raft fault & 14.53 & 21.55 & 371.13 & 14.57\\
+Malachite & 36.07 & 65.85 & 214.28 & 36.14\\
+Malachite fault & 29.53 & 43.03 & 374.31 & 29.64\\
+Channel & 0.89 & 15.88 & 79.89 & 0.95\\
+Channel fault & 0.84 & 4.33 & 144.75 & 0.90\\
+\midrule
+Credit & 458.93 & 5.71 & 26.73 & 5.82\\
+Credit fault & 122.70 & 6.75 & 64.65 & 6.81\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Source Translation and Backend Selection}
+A restricted translator accepts straight-line Rust and Blood functions over unsigned words and emits simultaneous state updates. It requires explicit input choices and a bound. The Rust programs restrict Raft to a vote schedule and Malachite to staged deliveries within one round. The Blood channel checks duplicate delivery under retransmission. These programs define their own execution sets, distinct from the earlier native exports.
+
+For each original and faulty step function we compared every reachable state/input pair below the horizon against compiled code. All 3,426 successor comparisons agreed. With bounds of 12, 15 and 16 for Raft, Malachite and the channel, the injected faults first appeared at depths 6, 5 and 2, respectively. We replayed reported violations using native transitions.
+
+The planner can run exact tuple BFS in Python, emit integer TLA+ for Manyan~\cite{manyan}, or generate unsigned 64-bit constraints for Z3 5.5.0.0~\cite{z3}. Both solvers run as external processes. Table~\ref{tab:compact} gives medians of three timed trials after one warmup, rotating engine order. Timings include invocation and exclude source translation and external validation. The first six cases ran on an Intel Xeon 6975P-C. The final two came from a separate synthetic experiment. Comparisons are within a row.
+
+A policy based on the number of input sequences initially chose Manyan in four consensus cases where BFS was faster. For example, the clean Raft schedule has 16 choices per step yet reaches only 60 distinct tuples. The revised policy tries full-width BFS for up to 4,096 transitions on large input trees with at most 32 choices per step. It selected BFS on all six translated cases. The consensus cases contributed to calibration.
+
+In the separate credit experiment, two requests each have 384 possible values. The sender clips consumption at 512 credits. The faulty implementation reports a partially granted request in full. For this wider alphabet the planner samples a subset of choices before trying Manyan. The clean accounting equality admits simple symbolic reasoning. Manyan was faster than explicit search in both cases. Width alone cannot establish a general advantage on arithmetic programs.
+
+\section{Limitations and Conclusion}
+The graph experiments cover two protocol families and related faults. The specialized port changes several design choices together. Its timings exclude general formula processing and resource accounting. We cannot attribute the remaining time difference to the programming language. The timing ranges describe repeated measurements on hosted machines. They give limited evidence about variability across machines or implementations. Solver comparisons also depend on integer encodings, interpreter overhead and the pinned solver versions. The translation checks cover bounded schedules. Safety certified by a solver still relies on correct translation and solver behavior. In particular, Manyan uses integers and Z3 uses bit vectors. The translator conservatively rejects expressions whose inferred ranges may overflow.
+
+Our measurements support separating three decisions. The property and fairness assumptions determine whether a scan is sound. Graph construction and indexing determine how much of its benefit survives in a complete workload. For compact models, the number of distinct successors can matter more than the number of input sequences. Independent protocols, repeated query batches and allocation profiles would help determine when to change the default representation.
+
+\subsection*{Reproducibility}
+{\raggedright The Sanguine-TL repository~\cite{sg} includes input hashes, raw trials, native witnesses and Lean specifications. See \texttt{pilot/CONSTRUCTION.md} on the \texttt{research/graph-construction} branch for the construction experiment. Under \texttt{pilot/ablation/match}, run \texttt{report.py}, \texttt{alloc\_report.py}, \texttt{cap\_report.py} and \texttt{rerun.py} with Python 3 for the matched experiments. Revision \texttt{27c7ba7e} implements reservation. At revision \texttt{bda9f09f}, run \texttt{python3 pilot/report.py} and \texttt{python3 pilot/research\_tables.py} to regenerate the query, storage and backend comparisons. SRTL revisions \texttt{e6d83b64} and \texttt{77128783} provide the query and storage controls, respectively.\par}
+
+\begin{thebibliography}{9}
+\raggedright
+\bibitem{srtl} ANRG, University of Southern California, “Stateright-TL,” research implementation. \url{https://github.com/ANRGUSC/stateright-tl}
+\bibitem{sg} ANRG, University of Southern California, “Sanguine-TL,” implementation, Lean proofs and measurements. \url{https://github.com/ANRGUSC/sanguine-tl}
+\bibitem{vw} M. Y. Vardi and P. Wolper, “An automata-theoretic approach to automatic program verification (preliminary report),” in \emph{Proc. LICS}, 1986.
+\bibitem{bk} C. Baier and J.-P. Katoen, \emph{Principles of Model Checking}. MIT Press, 2008.
+\bibitem{raft} D. Ongaro and J. Ousterhout, “In search of an understandable consensus algorithm,” in \emph{Proc. USENIX ATC}, 2014.
+\bibitem{mal} Circle, “Malachite,” consensus implementation. \url{https://github.com/circlefin/malachite}
+\bibitem{bmc} A. Biere, A. Cimatti, E. Clarke, and Y. Zhu, “Symbolic model checking without BDDs,” in \emph{Proc. TACAS}, 1999.
+\bibitem{manyan} “Manyan,” revision \texttt{936f0e21}. \url{https://github.com/soasme/manyan}
+\bibitem{z3} L. de Moura and N. Bj{\o}rner, “Z3: An efficient SMT solver,” in \emph{Proc. TACAS}, 2008, pp. 337--340.
+\end{thebibliography}
+\end{document}

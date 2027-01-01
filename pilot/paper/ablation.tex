@@ -1,0 +1,55 @@
+\section{Matching the Graph Kernels}
+\subsection{Experimental Design}
+A smaller edge record can change both construction time and the cost of reading the graph on every subsequent query. To separate this effect from language choice, we ported Sanguine-TL's direct importer and $\AG p$ labeling procedure to a standalone Rust kernel. It checks the discovery frontier and stores 64-bit state, parent, incoming-edge and slot identifiers. Separate vectors hold offsets, targets and actions. The reverse index includes terminal stutters. A FIFO worklist propagates violations from every state where $p$ is false to its predecessors. The complement gives all $\AG p$ labels. The port specializes the formula and omits the general checker's resource budgets and trace interface.
+
+We used an AMD EPYC 9V74 virtual machine. Blood 0.0.28 and the port (rustc 1.85.1) used LLVM 19.1.7, optimization level 3 and the x86-64-v3 target. Matching versions leaves differences in emitted IR, optimization pipelines and runtimes. Recompiling the port with rustc 1.100.1 (LLVM 23.1.5) changed the median Raft time from 129.87 to 122.99 ms. Paired differences changed sign. The SRTL reference used rustc 1.100.1 with both CSR options.
+
+In a preliminary Raft control we timed direct import and both queries in two processes per Blood mode. Medians over six retained trials were 317.43 ms in development mode, 303.75 ms with LLVM at level 0 and 112.51 ms at level 3. The default release binary matched the explicit level-3 binary byte for byte. The custom development backend therefore cannot explain the release result.
+
+Each table in the matched study had six blocks of fresh processes, one process per configuration in each block. We drew three random orders and reversed each for its companion block. Each process discarded its first timing and reported three more. We take the median of trial sums within a process and the median of those six process values. We compared ordered rows and action positions to the input and every label to an independent traversal. Table~\ref{tab:kernel} excludes $\G p$ because the port only implements $\AG p$.
+
+\begin{table}[!ht]
+\centering
+\caption{Direct import and $\AG p$ labeling, median ms. The last two rows form a separate allocator experiment.}
+\label{tab:kernel}
+\begin{tabular}{lrrr}
+\toprule
+Configuration & Raft & Clean & Fault\\
+\midrule
+SRTL, both CSR &205.03&1.029&0.990\\
+Matched Rust &129.87&0.553&0.583\\
+Sanguine-TL &114.91&0.288&0.269\\
+\midrule
+Matched Rust, jemalloc &164.57&0.590&0.564\\
+Sanguine-TL, jemalloc &163.39&0.588&0.572\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Edge Width and Allocation}
+The Rust port closed 83.4\% of the Raft difference between the two reference medians. To vary edge width alone within the port, we compared two inline layouts. One stored a target and an action in 16 bytes. The other used 40 bytes to represent a target, an action and an index with presence tags, modeling SRTL's optional fields. Reducing the width saved a paired median of 43.91 ms with implicit stutters and 50.87 ms with explicit stutters. All six blocks favored narrower records in each comparison. With implicit stutters, narrower records also saved 0.200 ms on clean Malachite and 0.173 ms on faulty Malachite, improving all six blocks on each input. Raft has 785,016 terminal states. Varying stutter storage alone at fixed width gave differences of both signs. These interventions overlap and their savings cannot be added.
+
+In a separate run, the default allocator gave 124.21 and 118.45 ms for the port and Sanguine-TL on Raft. With jemalloc the difference narrowed as both slowed (Table~\ref{tab:kernel}). On clean Malachite the default times were 0.504 and 0.281 ms. The corresponding build medians were 0.293 and 0.152 ms and labeling medians were 0.183 and 0.116 ms. On faulty Malachite the default totals were 0.568 and 0.284 ms. Both Malachite gaps nearly disappeared with jemalloc, largely because Sanguine-TL slowed down. Changing allocation throughout a process also affects parsing and the heap inherited by timed code.
+
+\subsection{Preallocating the Imported Graph}
+For a parsed table with $n$ vertices and $m$ edges, the importer knows every final vector length. We reserved $n$ slots for each of four state arrays, $n+1$ for offsets and $m$ each for targets and actions. The importer still validates each discovery and appends only accepted entries. This change applies to direct import. The number of reachable states in native exploration is generally unknown.
+
+With both implementations preallocated in a separate Raft comparison, construction took 51.37 ms in the port and 31.76 ms in Sanguine-TL. Labeling took 50.20 and 50.67 ms. The total favored Sanguine-TL in all six blocks under default allocation and in three with jemalloc. Thus the residual depended on allocation and arose primarily during construction in this comparison.
+
+\begin{table}[!ht]
+\centering
+\caption{Fresh direct-import run including both $\AG p$ and $\G p$. Median times in ms. Only Sanguine-TL changes capacity.}
+\label{tab:reserve}
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{Raft} & \multicolumn{2}{c}{Malachite total}\\
+Configuration & Build & Total & Clean & Fault\\
+\midrule
+SRTL, both CSR &129.62&194.51&0.946&0.981\\
+Sanguine-TL, original &76.28&121.84&0.264&0.255\\
+Sanguine-TL, reserved &34.67&85.72&0.264&0.212\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We then ran both complete checkers in all six orders of the three configurations (Table~\ref{tab:reserve}). Each verified the root verdict and replayed violations. Reservation reduced the median Raft total by 29.6\%. Savings ranged from 24.97 to 49.09 ms across paired blocks. The median labeling time rose from 42.40 to 50.37 ms, partially offsetting the build savings. The faulty Malachite total fell by 17.0\% and improved in all six blocks. On clean Malachite the two medians agreed to three decimal places and the paired differences changed sign.

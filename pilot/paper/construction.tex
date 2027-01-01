@@ -1,0 +1,22 @@
+State interning maps each encountered state to its unique graph identifier. For a table whose keys are integers in $[0,n)$, we can replace the temporary hash map with a vector of $n$ identifiers. This change preserves the model callbacks, traversal order and output graph in SRTL. The corresponding Blood implementation also specializes root handling and omits general resource-limit checks.
+
+For a stronger control, suppose the root is 0 and vertices are numbered in BFS discovery order. Direct import can then maintain a single discovery frontier $d$, initially 1. A row $s$ must satisfy $s<d$. Each target $t<d$ is known, $t=d<n$ discovers a new state, and any larger or out-of-range target invalidates the table. Induction over the rows shows that $[0,d)$ is the reachable prefix discovered so far. Processing all rows verifies reachability. Both implementations copy the graph and retain parent edges and action positions for replay. This method avoids callbacks and temporary action buffers.
+
+\begin{table}[!ht]
+\centering
+\caption{Raft on AMD EPYC 7763. Median build time and total with both queries in ms. CSR uses both directions.}
+\label{tab:construct}
+\begin{tabular}{lrrrrrr}
+\toprule
+&\multicolumn{2}{c}{Generic}&\multicolumn{2}{c}{Dense}&\multicolumn{2}{c}{Direct}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+&Build&Total&Build&Total&Build&Total\\
+\midrule
+SRTL nested&345.2&515.8&165.9&311.9&96.0&254.1\\
+SRTL CSR&400.7&446.5&224.8&273.0&152.3&204.8\\
+Sanguine-TL&221.4&251.7&110.6&148.8&83.2&124.4\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In this separate run (Table~\ref{tab:construct}), dense indexing alone accelerated construction in SRTL by factors of 2.08 and 1.78. With direct import, the fastest SRTL build used nested rows, yet CSR gave the lowest SRTL total because labeling fell from 157.4 to 51.6 ms. With direct import the median total was 204.8 ms for SRTL with CSR and 124.4 ms for Sanguine-TL, a ratio of 1.65. The first direct builds in two fresh processes reversed the construction ranking. Nested rows took 237 ms in each process and CSR took 128 and 127 ms. Allocation history therefore merits separate investigation. On clean Malachite the two SRTL direct totals differed by less than 1\%. These shortcuts require compact identifiers. Assigning them to native protocol states can incur an upstream cost.
