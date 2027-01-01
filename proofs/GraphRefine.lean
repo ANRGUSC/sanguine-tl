@@ -991,4 +991,114 @@ theorem scanSlots_progress [DecidableEq S] (step : S → A → Option S) (lim : 
 #print axioms RowProgress.stay
 #print axioms RowProgress.cons
 #print axioms scanSlots_progress
+
+/-- Callback abstraction of explore, with original order and repeated slots. -/
+structure Callbacks (S A : Type) where
+  initial : List S
+  actions : S → List A
+  step : S → A → Option S
+
+def Transition (m : Callbacks S A) (s t : S) : Prop :=
+  Enabled m.step s (m.actions s) t
+
+inductive Distance (m : Callbacks S A) : S → Nat → Prop where
+  | root {s} : s ∈ m.initial → Distance m s 0
+  | next {s t n} : Distance m s n → Transition m s t → Distance m t (n+1)
+
+def seeded (xs : List S) : AdmissionBuffer S A :=
+  ⟨xs,rootEntries 0 xs.length,newBuffer⟩
+
+def commitRow (b : AdmissionBuffer S A) : AdmissionBuffer S A :=
+  { b with edges := closeRow b.edges }
+
+def rowLevel (head boundary level : Nat) : Nat :=
+  if head = boundary then level+1 else level
+
+def rowEnd (head boundary size : Nat) : Nat :=
+  if head = boundary then size else boundary
+
+/-- Successful prefixes only: the state cap may stop seeding and any guard
+can stop a row. A complete graph requires the queue to be exhausted.
+The counters after a row have the same update order as graph.blood:69–101.
+No reachability, rank condition or closure is a constructor field. -/
+inductive BfsPrefix [DecidableEq S] (m : Callbacks S A) (lim : Limits) :
+    Nat → Nat → Nat → AdmissionBuffer S A → Prop where
+  | start {xs} : m.initial ≠ [] → seedStates lim.states m.initial [] = (true,xs) →
+      BfsPrefix m lim 0 xs.length 0 (seeded xs)
+  | row {head boundary level b s c} :
+      BfsPrefix m lim head boundary level b →
+      at? b.states head = some s →
+      scanSlots m.step lim s head (rowLevel head boundary level) 0 (m.actions s) b =
+        (true,c) →
+      BfsPrefix m lim (head+1) (rowEnd head boundary b.states.length)
+        (rowLevel head boundary level) (commitRow c)
+
+structure PrefixFacts (m : Callbacks S A) (head : Nat) (xs : List S) : Prop where
+  bound : head ≤ xs.length
+  roots : ∀ s ∈ m.initial, s ∈ xs
+  reachable : ∀ s ∈ xs, ∃ n, Distance m s n
+  processed : ∀ i, i < head → ∀ s, at? xs i = some s →
+    ∀ t, Transition m s t → t ∈ xs
+
+theorem at_member {xs : List S} {i : Nat} {s : S} (h : at? xs i = some s) :
+    s ∈ xs := by
+  rw [at_option] at h
+  exact List.mem_of_getElem? h
+
+theorem bfs_prefix_facts [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {head boundary level : Nat} {b : AdmissionBuffer S A}
+    (run : BfsPrefix m lim head boundary level b) : PrefixFacts m head b.states := by
+  induction run with
+  | @start xs _ hs =>
+    have hmem : ∀ s, s ∈ xs ↔ s ∈ m.initial := by
+      intro s
+      have h := roots_seed_member lim.states m.initial [] (by rw [hs]) s
+      simpa [hs] using h
+    refine ⟨Nat.zero_le _,fun s hi => (hmem s).mpr hi,?_,?_⟩
+    · intro s hi
+      exact ⟨0,.root ((hmem s).mp hi)⟩
+    · intro i hi; omega
+  | @row head boundary level b s c _ hs hr ih =>
+    have h := scanSlots_progress m.step lim s head (rowLevel head boundary level)
+      (m.actions s) 0 b
+    rw [hr] at h
+    change RowProgress m.step s (m.actions s) b.states c.states true at h
+    have headIn := at_some_lt _ _ _ hs
+    change PrefixFacts m (head+1) c.states
+    refine ⟨Nat.le_trans headIn h.grow,fun t ht => h.members t (ih.roots t ht),?_,?_⟩
+    · intro t ht
+      rcases h.sound t ht with old | edge
+      · exact ih.reachable t old
+      · obtain ⟨n,hn⟩ := ih.reachable s (at_member hs)
+        exact ⟨n+1,.next hn edge⟩
+    · intro i hi x hx t ht
+      rw [h.keep i (by omega)] at hx
+      by_cases old : i < head
+      · exact h.members t (ih.processed i old x hx t ht)
+      · have heq : i = head := by omega
+        subst i
+        rw [hs] at hx
+        cases hx
+        exact h.cover rfl t ht
+
+/-- Closed queue implies exact reachability; the reverse implication is
+induction on the caller's finite path, independent of its length. -/
+theorem bfs_exact_reachability [DecidableEq S] {m : Callbacks S A} {lim : Limits}
+    {head boundary level : Nat} {b : AdmissionBuffer S A}
+    (run : BfsPrefix m lim head boundary level b) (finished : b.states.length ≤ head)
+    (t : S) : t ∈ b.states ↔ ∃ n, Distance m t n := by
+  have facts := bfs_prefix_facts run
+  refine ⟨facts.reachable t,?_⟩
+  rintro ⟨n,path⟩
+  induction path with
+  | root h => exact facts.roots _ h
+  | @next s t n _ edge ih =>
+    obtain ⟨i,hi,hget⟩ := List.mem_iff_getElem.mp ih
+    have get : at? b.states i = some s := by
+      rw [at_option,List.getElem?_eq_getElem hi,hget]
+    exact facts.processed i (by omega) s get t edge
+
+#print axioms at_member
+#print axioms bfs_prefix_facts
+#print axioms bfs_exact_reachability
 end SanguineGraphRefine
