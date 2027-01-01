@@ -1880,6 +1880,112 @@ theorem row_walk_stored (base : LabeledBase) (nodes : List RawNode) (q : List Ve
     rw [projected_state] at hits
     exact ⟨i, edge, get, he, via, target, hits⟩
 
+/-- For every starting slice, the untruncated finite product is built
+within a finite bound. On each individual root, a CSR walk satisfying the
+tableau justice rows exists exactly for a base walk falsifying the query.
+This result has no successful traversal premise. -/
+theorem product_csr_total_iff (base : LabeledBase) (nodes : List RawNode)
+    (first roots states na ne : Nat) (slice : first + roots ≤ states)
+    (targets : TargetsIn base states) (well : NodesSpec na ne 0 nodes)
+    (root : RawNode) (idx : nodes[nodes.length - 1]? = some root)
+    (ok : combinations nodes ≠ 0) :
+    ∃ q, explore base nodes (roots + states * combinations nodes) 0
+        (placeholders first roots) = some q ∧ q.Nodup ∧ Closed base nodes q ∧
+      ∀ r < roots, ∀ s e : Nat → Nat, s 0 = r + first →
+        ((∃ g, CSRWalk base nodes q s e g ∧ RowJustice base nodes s e g) ↔
+          BaseWalk base s e ∧
+          ¬ semantic (asStreams (fun t => base.atom (s t))) (asStreams (fun t => base.step (e t)))
+            nodes (nodes.length - 1) 0) := by
+  obtain ⟨q, built, closed, incl, unique⟩ := product_queue_total base nodes first roots states slice targets
+  refine ⟨q, built, unique, closed, ?_⟩
+  intro r hr s e start
+  have mem : (⟨s 0, none⟩ : Vertex) ∈ q := by
+    apply incl
+    exact List.mem_map.mpr ⟨r, List.mem_range.mpr hr, by rw [start]⟩
+  rw [← row_accepting_iff base nodes s e na ne well root idx ok]
+  exact exists_congr (fun g => and_congr (row_walk_stored base nodes q closed s e g mem) Iff.rfl)
+
+/-! Source budget guard order in core/ltl.blood ltl_product.
+Product.lean intern_spec and successors_loop_spec prove successful
+insertion and row growth under resource guards. Blood separately counts
+every attempted guess when a trial cap is active. An incompatible guess
+can exceed the trial budget, but cannot trigger the other two limits. -/
+
+structure Limits where
+  trials : Nat
+  edges : Nat
+  nodes : Nat
+
+inductive LimitReason where
+  | trials | edges | nodes
+  deriving DecidableEq
+
+structure Progress where
+  queue : List Vertex
+  trials : Nat
+  edges : Nat
+
+def exhausted (cap used : Nat) := cap ≠ 0 ∧ used ≥ cap
+
+instance (cap used : Nat) : Decidable (exhausted cap used) := by
+  unfold exhausted
+  infer_instance
+
+def bump (cap used : Nat) := if cap = 0 then used else used + 1
+
+def scanLimited (base : LabeledBase) (nodes : List RawNode) (v : Vertex) (lim : Limits) :
+    List (Nat × Nat) → Progress → Except LimitReason Progress
+  | [], p => .ok p
+  | t :: ts, p =>
+    if exhausted lim.trials p.trials then .error .trials
+    else
+      let trials := bump lim.trials p.trials
+      if trialOK base nodes v t then
+        if exhausted lim.edges p.edges then .error .edges
+        else if successor base t ∉ p.queue ∧ exhausted lim.nodes p.queue.length then .error .nodes
+        else scanLimited base nodes v lim ts
+          ⟨addVertex p.queue (successor base t), trials, p.edges + 1⟩
+      else scanLimited base nodes v lim ts {p with trials := trials}
+
+theorem scanLimited_success (base : LabeledBase) (nodes : List RawNode) (v : Vertex)
+    (lim : Limits) (ts : List (Nat × Nat)) (p out : Progress)
+    (run : scanLimited base nodes v lim ts p = .ok out) :
+    out.queue = scanRow base (ts.filter (trialOK base nodes v)) p.queue ∧
+    out.edges = p.edges + (ts.filter (trialOK base nodes v)).length ∧
+    out.trials = (if lim.trials = 0 then p.trials else p.trials + ts.length) := by
+  induction ts generalizing p with
+  | nil =>
+    rw [scanLimited] at run
+    obtain rfl := Except.ok.inj run
+    simp [scanRow]
+  | cons t ts ih =>
+    rw [scanLimited] at run
+    split at run
+    · contradiction
+    · dsimp only at run
+      split at run
+      · rename_i accept
+        split at run
+        · contradiction
+        · split at run
+          · contradiction
+          · obtain ⟨q, e, tr⟩ := ih _ run
+            rw [List.filter_cons_of_pos accept, scanRow]
+            simp only [List.length_cons]
+            refine ⟨q, ?_, ?_⟩
+            · dsimp only at e
+              omega
+            · by_cases h : lim.trials = 0
+              · simpa [bump, h] using tr
+              · simpa [bump, h, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using tr
+      · rename_i reject
+        obtain ⟨q, e, tr⟩ := ih _ run
+        rw [List.filter_cons_of_neg reject]
+        refine ⟨q, e, ?_⟩
+        by_cases h : lim.trials = 0
+        · simpa [bump, h] using tr
+        · simpa [bump, h, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using tr
+
 #print axioms checkNode_correct
 #print axioms checkNodes_correct
 #print axioms nodeAt_spec
@@ -1991,5 +2097,7 @@ theorem row_walk_stored (base : LabeledBase) (nodes : List RawNode) (q : List Ve
 #print axioms encoded_injective
 #print axioms inCSR_trial_iff
 #print axioms row_walk_stored
+#print axioms product_csr_total_iff
+#print axioms scanLimited_success
 
 end SanguineLTL
