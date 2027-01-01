@@ -2716,6 +2716,124 @@ theorem live_search_total (g : CSR) (shape : Shape g) (required : List Row)
     fun k => Classical.choice (Classical.choose_spec (layout_total g shape k))
   exact ⟨rounds,layouts,live_search_exact g shape rounds layouts required pairs⟩
 
+/-- The reverse path recorded while unwinding parent/via. The bound set
+allows extending the array as more vertices are discovered. -/
+inductive BackTrace (g : CSR) (src parent : Nat → Nat) (stop allow : Nat → Prop)
+    (seen : List Nat) : Nat → List Nat → Nat → Prop where
+  | root {v} : stop v → BackTrace g src parent stop allow seen v [] v
+  | step {v e es root} : v ∈ seen → ¬ stop v → parent v = e →
+      g.targets e = v → Legal g (src e) e → allow e →
+      BackTrace g src parent stop allow seen (src e) es root →
+      BackTrace g src parent stop allow seen v (e::es) root
+
+theorem back_sound {g : CSR} {src parent : Nat → Nat} {stop allow : Nat → Prop}
+    {seen : List Nat} {v root : Nat} {es : List Nat}
+    (trace : BackTrace g src parent stop allow seen v es root) :
+    stop root ∧ Walk g root es.reverse v ∧ ∀ e ∈ es.reverse, allow e := by
+  induction trace with
+  | root h => exact ⟨h,rfl,by simp⟩
+  | @step v e es root _ _ _ dest leg allowed _ ih =>
+    rw [List.reverse_cons]
+    refine ⟨ih.1,walk_append g es.reverse [e] root (src e) v ih.2.1 ⟨leg,dest⟩,?_⟩
+    intro f hf
+    rcases List.mem_append.mp hf with h | h
+    · exact ih.2.2 _ h
+    · exact (List.mem_singleton.mp h).symm ▸ allowed
+
+theorem back_extend {g : CSR} {src parent : Nat → Nat} {stop allow : Nat → Prop}
+    {seen : List Nat} {v root : Nat} {es : List Nat}
+    (trace : BackTrace g src parent stop allow seen v es root)
+    (x e : Nat) (fresh : x ∉ seen) :
+    BackTrace g src (fun u => if u = x then e else parent u) stop allow
+      (seen ++ [x]) v es root := by
+  induction trace with
+  | root h => exact .root h
+  | @step v f fs r mem more par dest leg allowed _ ih =>
+    have diff : v ≠ x := fun h => fresh (h ▸ mem)
+    exact .step (List.mem_append.mpr (.inl mem)) more (by simp [diff,par])
+      dest leg allowed ih
+
+def Forest (g : CSR) (src parent : Nat → Nat) (stop allow : Nat → Prop)
+    (seen : List Nat) : Prop :=
+  (∀ x, stop x → x ∈ seen) ∧
+  ∀ v ∈ seen, ∃ es root, BackTrace g src parent stop allow seen v es root
+
+def writeParents (g : CSR) (done : List Nat) :
+    List Nat → List Nat → (Nat → Nat) → Nat → Nat
+  | [], _, parent => parent
+  | e::es, todo, parent =>
+    let x := g.targets e
+    if x ∈ done ++ todo then writeParents g done es todo parent
+    else writeParents g done es (todo ++ [x]) (fun u => if u = x then e else parent u)
+
+theorem parents_admit {g : CSR} {src : Nat → Nat} {stop allow : Nat → Prop}
+    {done : List Nat} (es todo : List Nat) (parent : Nat → Nat)
+    (forest : Forest g src parent stop allow (done ++ todo))
+    (valid : ∀ e ∈ es, src e ∈ done ∧ Legal g (src e) e ∧ allow e) :
+    Forest g src (writeParents g done es todo parent) stop allow
+      (done ++ admitTargets g done es todo) := by
+  induction es generalizing todo parent with
+  | nil => exact forest
+  | cons e es ih =>
+    have rest := fun f (hf : f ∈ es) => valid f (List.mem_cons.mpr (.inr hf))
+    obtain ⟨old,leg,allowed⟩ := valid e (by simp)
+    by_cases h : g.targets e ∈ done ++ todo
+    · simp only [writeParents,admitTargets,h,ite_true]
+      exact ih _ _ forest rest
+    · simp only [writeParents,admitTargets,h,ite_false]
+      apply ih _ _ _ rest
+      rw [← List.append_assoc]
+      refine ⟨fun x hx => List.mem_append.mpr (.inl (forest.1 x hx)),?_⟩
+      intro v hv
+      rcases List.mem_append.mp hv with before | new
+      · obtain ⟨xs,r,t⟩ := forest.2 v before
+        exact ⟨xs,r,back_extend t _ e h⟩
+      · have eq := List.mem_singleton.mp new
+        subst v
+        obtain ⟨xs,r,t⟩ := forest.2 _ (List.mem_append.mpr (.inl old))
+        exact ⟨e::xs,r,.step hv (fun hs => h (forest.1 _ hs)) (by simp)
+          rfl leg allowed (back_extend t _ e h)⟩
+
+inductive ParentQueue (g : CSR) : List Nat → List Nat → (Nat → Nat) → Prop where
+  | initial : ParentQueue g [] (List.range g.roots) (fun _ => g.edges)
+  | row {done u todo parent} : ParentQueue g done (u::todo) parent →
+      ParentQueue g (done ++ [u]) (admitTargets g (done ++ [u]) (rowEdges g u) todo)
+        (writeParents g (done ++ [u]) (rowEdges g u) todo parent)
+
+theorem parent_total {g : CSR} {done todo : List Nat} (trace : QueueTrace g done todo) :
+    ∃ parent, ParentQueue g done todo parent := by
+  induction trace with
+  | initial => exact ⟨_,.initial⟩
+  | row _ ih =>
+    obtain ⟨parent,h⟩ := ih
+    exact ⟨_,.row h⟩
+
+theorem parent_exact {g : CSR} {src parent : Nat → Nat} {done todo : List Nat}
+    (index : SourceIndex g src) (p : ParentQueue g done todo parent) :
+    QueueTrace g done todo ∧ Forest g src parent (fun v => v < g.roots)
+      (fun _ => True) (done ++ todo) := by
+  induction p with
+  | initial =>
+    exact ⟨.initial,fun _ h => List.mem_range.mpr h,
+      fun v hv => ⟨[],v,.root (List.mem_range.mp hv)⟩⟩
+  | @row done u todo parent _ ih =>
+    have reached := (queue_inv ih.1).valid u (by simp)
+    refine ⟨.row ih.1,parents_admit _ _ _ ?_ ?_⟩
+    · simpa only [List.append_assoc,List.singleton_append] using ih.2
+    · intro e he
+      have leg := (row_edges_exact g u e).mp he
+      rw [index u e reached leg]
+      exact ⟨by simp,leg,trivial⟩
+
+theorem parent_prefix {g : CSR} {src parent : Nat → Nat} {done : List Nat}
+    (index : SourceIndex g src) (p : ParentQueue g done [] parent)
+    (v : Nat) (h : RootReach g v) :
+    ∃ es r, BackTrace g src parent (fun u => u < g.roots) (fun _ => True)
+      (done ++ []) v es r ∧ r < g.roots ∧ Walk g r es.reverse v := by
+  obtain ⟨trace,forest⟩ := parent_exact index p
+  obtain ⟨es,r,t⟩ := forest.2 v (List.mem_append.mpr (.inl ((queue_exact trace v).mpr h)))
+  exact ⟨es,r,t,(back_sound t).1,(back_sound t).2.1⟩
+
 #print axioms nonrec_cutoff
 #print axioms finite_cutoff
 #print axioms row_recurrence
@@ -2837,4 +2955,10 @@ theorem live_search_total (g : CSR) (shape : Shape g) (required : List Row)
 #print axioms live_refines
 #print axioms live_search_exact
 #print axioms live_search_total
+#print axioms back_sound
+#print axioms back_extend
+#print axioms parents_admit
+#print axioms parent_total
+#print axioms parent_exact
+#print axioms parent_prefix
 end SanguineFairSearch
